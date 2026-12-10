@@ -22,6 +22,46 @@ at once with `streams = [ {...}, {...} ]` in a step.
 
 It never sends DCP Set, factory reset, PROFINET cyclic frames or anything that writes to a device.
 
+## Web page and remote control (phase 2)
+
+```
+sudo python3.11 -m pnlast serve --adapter aa:bb:cc:dd:ee:ff --protect 192.168.1.20
+```
+
+It prints an address with an access token, e.g. `http://pnlast.local:8470/?token=Xy...`. Open it in the
+laptop's browser (over the box's WiFi). The page has:
+
+- **STOP** at the top, always on screen. Esc on the page also stops. Stop never needs the token.
+- **Live**: total load in % of 100 Mbit/s, frames/s per module, the current step and a 2-minute chart
+  with the cap line.
+- **Scenarios**: the files in `scenarios/`, tagged if they need `--allow-high` or `--allow-disruptive`.
+  Click one to see and edit it (the file itself is not changed), then **Check**.
+- **Quick test**: one module, rate, time and optional peaks, without writing a file.
+- **Start**: tick the flags if needed, type the network name, Start.
+- **Logs**: step log and facit of every run, to download.
+
+Dead-man: while a run is active the page sends a heartbeat every second. If the box hears nothing for
+5 s (laptop asleep, WiFi gone, page closed), it stops sending.
+
+`--simulate` runs the page with real timing but sends nothing and needs no adapter (for trying the page,
+or for Josef's design work). Without `--token` a new random token is made at each start; `--no-token`
+only on a closed network.
+
+### REST API
+
+All calls take the header `X-PNLast-Token` (or `?token=`), except `/` and `POST /api/stop`.
+
+| Call | What it does |
+| --- | --- |
+| `GET /api/status?since=N` | state, current run and step, rate records after N, last result |
+| `GET /api/scenarios` | scenario files with limit tags, and the modules with their settings |
+| `GET /api/scenarios/<file>` | the scenario text |
+| `POST /api/validate` | `{"name"}`, `{"text"}` or `{"quick": {...}}` + `allow_high`, `allow_disruptive` -> plan and errors |
+| `POST /api/run` | same body + `"network"` (typed name) and optional `"watchdog"` IP -> starts |
+| `POST /api/heartbeat` | keeps a run alive (send every 1-2 s from scripts) |
+| `POST /api/stop` | stops at once |
+| `GET /api/logs`, `GET /api/logs/<file>` | list and download step logs and facit files |
+
 ## Rates
 
 Give exactly one of `rate_fps`, `rate_mbit` or `rate_pct` per module. Mbit/s and % count the frame
@@ -101,6 +141,8 @@ Python 3.10+ (3.10 needs `pip install tomli`). No other dependencies.
 ```
 python3 -m unittest discover -s tests -t .           # unit + dry-run (+ veth tests when root)
 sudo python3 -m unittest tests.test_veth -v          # real sending through a veth pair
+node tests/ui_test.js                                # the web page in Chromium (Playwright)
 ```
 
-GitHub Actions runs them on Ubuntu 22.04 (Python 3.10 and 3.12, veth as root) and Windows.
+GitHub Actions runs them on Ubuntu 22.04 (Python 3.10 and 3.12, veth as root), on Windows, and the
+web page in Chromium.

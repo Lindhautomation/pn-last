@@ -151,6 +151,52 @@ def cmd_run(args) -> int:
     return 0 if result == "completed" else 3
 
 
+def cmd_serve(args) -> int:
+    import secrets as _secrets
+    import socket as _socket
+
+    from .server import Controller, make_server
+    adapter = None
+    if not args.simulate:
+        if not args.adapter:
+            print("Give the load adapter with --adapter MAC (or --simulate to send nothing).", file=sys.stderr)
+            return 2
+        try:
+            adapter = A.find_adapter(args.adapter)
+        except (LookupError, ValueError) as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        errs, warns = A.check_adapter(adapter, list(args.protect or []), args.allow_ipv4)
+        for w in warns:
+            print("Warning: " + w)
+        if errs:
+            print("ADAPTER CHECK FAILED:\n  - " + "\n  - ".join(errs), file=sys.stderr)
+            return 2
+        if args.host not in ("0.0.0.0", "::") and args.host in adapter.ipv4:
+            print("Refusing to serve on the load adapter's own address.", file=sys.stderr)
+            return 2
+    token = None if args.no_token else (args.token or _secrets.token_urlsafe(9))
+    ctl = Controller(adapter, args.scenarios, args.log_dir, list(args.protect or []), args.simulate,
+                     args.allow_ipv4, args.ntp)
+    srv = make_server(ctl, args.host, args.port, token)
+    host = _socket.gethostname()
+    print(f"PN-Last {VERSION} web page:  http://{host}.local:{args.port}/" + (f"?token={token}" if token else ""))
+    print(f"                  or:        http://<this computer's WiFi address>:{args.port}/"
+          + (f"?token={token}" if token else ""))
+    print("Load adapter: " + (f"{adapter.name} ({adapter.mac})" if adapter else "none, --simulate (nothing is sent)"))
+    print("Ctrl+C stops the server (and any running scenario).")
+    try:
+        srv.serve_forever(poll_interval=0.2)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        ctl.request_stop("server shut down")
+        if ctl.thread:
+            ctl.thread.join(5)
+        srv.server_close()
+    return 0
+
+
 def cmd_stop(args) -> int:
     print("Stop requested: " + guards.request_stop())
     return 0
@@ -180,6 +226,20 @@ def main(argv=None) -> int:
             s.add_argument("--log-dir", default="pnlast-logs")
             s.add_argument("--no-keys", action="store_true", help="don't read the keyboard (scripts)")
     sub.add_parser("stop", help="stop a running scenario").set_defaults(fn=cmd_stop)
+    s = sub.add_parser("serve", help="web page and REST API for remote control")
+    s.add_argument("--adapter", help="load adapter MAC")
+    s.add_argument("--simulate", action="store_true", help="real timing, but send nothing (no adapter needed)")
+    s.add_argument("--host", default="0.0.0.0", help="address to listen on (default all; the load port has none)")
+    s.add_argument("--port", type=int, default=8470)
+    s.add_argument("--token", help="access token (default: a new random one, printed in the address)")
+    s.add_argument("--no-token", action="store_true", help="no token (only on a closed network)")
+    s.add_argument("--protect", action="append", metavar="IP")
+    s.add_argument("--allow-ipv4", action="store_true")
+    s.add_argument("--ntp", metavar="HOST")
+    s.add_argument("--scenarios", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                                       "scenarios"))
+    s.add_argument("--log-dir", default="pnlast-logs")
+    s.set_defaults(fn=cmd_serve)
     args = p.parse_args(argv)
     return args.fn(args)
 

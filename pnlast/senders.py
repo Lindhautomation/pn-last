@@ -124,3 +124,10 @@ def open_sender(adapter) -> Sender:
     if sys.platform.startswith("win"):
         return NpcapSender(adapter.pcap_name)
     return LinuxRawSender(adapter.name)
+
+
+class NullSender(Sender):
+    """--simulate: real timing, but the frames go nowhere (UI work and tests without a network)."""
+
+    def send(self, frame, t):
+        pass
