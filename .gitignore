@@ -3,3 +3,5 @@ __pycache__/
 pnlast-logs/
 *.pcap
 .venv/
+tests/screenshots/
+node_modules/

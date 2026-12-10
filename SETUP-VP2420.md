@@ -114,7 +114,32 @@ sudo ethtool enp1s0                                      # Speed: 100Mb/s or 100
 The veth test prints the small-frame rate the box reaches. 100 Mbit line rate is 148,800 frames/s
 with 64-byte frames.
 
-## 6. First rig test
+## 6. Start the web page automatically (optional)
+
+So the box is ready as soon as it is powered on, run `pnlast serve` as a service. Replace `<user>`, the
+MAC, and pick your own token (it is part of the address you bookmark on the laptop). Create
+`/etc/systemd/system/pnlast.service` with `sudo nano`:
+
+```ini
+[Unit]
+Description=PN-Last web page
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/home/<user>/pn-last
+ExecStart=/usr/bin/python3.11 -m pnlast serve --adapter aa:bb:cc:dd:ee:ff --protect 192.168.1.20 --token CHOOSE-A-TOKEN --log-dir /home/<user>/pn-last/pnlast-logs
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then `sudo systemctl daemon-reload && sudo systemctl enable --now pnlast`, and bookmark
+`http://pnlast.local:8470/?token=CHOOSE-A-TOKEN` on the laptop. `systemctl status pnlast` shows whether
+it runs, `journalctl -u pnlast` its output. Nothing is sent until you press Start on the page.
+
+## 7. First rig test
 
 Before: Profinet-analys running on the laptop as usual, with the felsökningslogg (debug) on.
 
@@ -127,7 +152,9 @@ Before: Profinet-analys running on the laptop as usual, with the felsökningslog
    python3.11 -m pnlast run scenarios/02-dcp-olosta-namn.toml --dry-run /tmp/dcp.pcap
    ```
 
-4. Real run. Replace the MAC with the one from step 5; `--protect` is the INspektor's IP:
+4. Real run from the web page (step 6, or start `sudo python3.11 -m pnlast serve --adapter ...
+   --protect 192.168.1.20` by hand): pick the scenario, type `rigg`, Start. STOP is always at the top.
+   Or from the command line; replace the MAC with the one from step 5, `--protect` is the INspektor's IP:
 
    ```
    sudo python3.11 -m pnlast run scenarios/02-dcp-olosta-namn.toml \
@@ -144,8 +171,8 @@ Before: Profinet-analys running on the laptop as usual, with the felsökningslog
    4. `05-multicast.toml` (5, 25 %)
    5. `03-broadcast-arp.toml` (needs `--allow-high`: 1500 ARP/s is above the 1000/s cap)
    6. `06-korta-lasttoppar.toml` (needs `--allow-disruptive`: 5 ms peaks at 60 %)
-6. After each run, copy two files to the laptop: the step log and the facit from `~/pn-last/pnlast-logs/`
-   (`scp <user>@pnlast.local:pn-last/pnlast-logs/* .`), together with the felsökningslogg from the same
+6. After each run, download the step log and the facit from the Logs list on the web page (or
+   `scp <user>@pnlast.local:pn-last/pnlast-logs/* .`), together with the felsökningslogg from the same
    time. Send them to Claude: they become rig tests in Profinet-analys (`tester/riggdata/`).
 
 ## Notes for the disturbance box later

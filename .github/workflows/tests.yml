@@ -31,3 +31,21 @@ jobs:
           python-version: "3.12"
       - run: python -m unittest discover -s tests -t . -v
       - run: python -m pnlast adapters
+  web:
+    runs-on: ubuntu-22.04   # the web page in a real browser against `pnlast serve --simulate`
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm install --no-save playwright@1 && npx playwright install --with-deps chromium
+      - run: node tests/ui_test.js
+        timeout-minutes: 5
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: tests/screenshots/

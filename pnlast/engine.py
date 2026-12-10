@@ -45,6 +45,7 @@ class StepLog:
         self.f = open(path, "w", encoding="utf-8") if path else None
         self.records: list[dict] = []
         self.lock = threading.Lock()
+        self.listeners: list = []
 
     def write(self, event: str, t: float | None = None, **fields):
         t = time.time() if t is None else t
@@ -55,6 +56,8 @@ class StepLog:
             if self.f:
                 self.f.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 self.f.flush()
+        for fn in self.listeners:
+            fn(rec)
         return rec
 
     def close(self):
