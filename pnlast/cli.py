@@ -184,7 +184,7 @@ def cmd_serve(args) -> int:
     print(f"                  or:        http://<this computer's WiFi address>:{args.port}/"
           + (f"?token={token}" if token else ""))
     print("Load adapter: " + (f"{adapter.name} ({adapter.mac})" if adapter else "none, --simulate (nothing is sent)"))
-    print("Ctrl+C stops the server (and any running scenario).")
+    print("Ctrl+C stops the server (and any running scenario).", flush=True)
     try:
         srv.serve_forever(poll_interval=0.2)
     except KeyboardInterrupt:

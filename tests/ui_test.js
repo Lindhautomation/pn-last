@@ -19,8 +19,14 @@ const ok = (c, m) => { console.log((c ? 'OK  ' : 'FEL ') + m); if (!c) fails++; 
 (async () => {
   const py = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   const srv = spawn(py, ['-m', 'pnlast', 'serve', '--simulate', '--host', '127.0.0.1', '--port', String(PORT),
-                         '--token', TOKEN, '--log-dir', logDir], { cwd: ROOT, stdio: ['ignore', 'pipe', 'inherit'] });
-  await new Promise(r => srv.stdout.once('data', r));
+                         '--token', TOKEN, '--log-dir', logDir],
+                    { cwd: ROOT, stdio: ['ignore', 'inherit', 'inherit'], env: { ...process.env, PYTHONUNBUFFERED: '1' } });
+  // wait until the server answers (max 20 s)
+  for (let i = 0; i < 100; i++) {
+    try { const r = await fetch(`http://127.0.0.1:${PORT}/`); if (r.ok) break; } catch (e) { /* not up yet */ }
+    await new Promise(r => setTimeout(r, 200));
+  }
+  const killer = setTimeout(() => { console.log('FEL timeout'); srv.kill(); process.exit(1); }, 120000);
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
   const errors = [];
@@ -96,6 +102,7 @@ const ok = (c, m) => { console.log((c ? 'OK  ' : 'FEL ') + m); if (!c) fails++; 
     await browser.close();
     srv.kill();
   }
+  clearTimeout(killer);
   console.log(fails ? 'FEL' : 'ALL OK');
   process.exit(fails ? 1 : 0);
 })();
