@@ -1,0 +1,106 @@
+# PN-Last
+
+Scriptable PROFINET net load generator for rig tests of Profinet-analys. It is step 1 of the
+disturbance box: the same mini PC, scenario format and (from phase 2) web page and REST API.
+
+Design: [Net load tool – design proposal](https://claude.ai/artifact/PMF1zaMRq8EabYGkESjt3S).
+Box setup: [SETUP-VP2420.md](SETUP-VP2420.md).
+
+## What it sends
+
+| Module | Frames | Exercises (Profinet-analys rule) |
+| --- | --- | --- |
+| `udp` | UDP/IPv4 unicast to a chosen MAC/IP | `lastdev`, `last`, `planlast` |
+| `unknown_unicast` | Unicast to a MAC no switch has learned (flooded to all ports) | `lastpeak`, `last` |
+| `multicast` | UDP to 239.255.80.1 (flooded without IGMP snooping) | `lastpeak`, `last` |
+| `arp` | ARP requests (own MAC; `random_source` = random MAC/IP, disruptive) | `storm`, `nyenhet` |
+| `dcp_identify` | DCP Identify: `names = "unresolved"` (names nobody has), a list, or `"all"` | `dcp` |
+| `duplicate_ip` | Gratuitous ARP for a real device's IP (disruptive) | duplicate IP (P33) |
+
+Any module can send short peaks: `peak = { burst_ms = 5, every_s = 1 }`. Several modules can run
+at once with `streams = [ {...}, {...} ]` in a step.
+
+It never sends DCP Set, factory reset, PROFINET cyclic frames or anything that writes to a device.
+
+## Rates
+
+Give exactly one of `rate_fps`, `rate_mbit` or `rate_pct` per module. Mbit/s and % count the frame
+including FCS (like switch octet counters). % is of the scenario's `reference_link_mbit`
+(default 100), never of the sending card. (PRONetLoad's % is of the card: 1 % on a 1 Gbit card is
+10 % of a PROFINET link.)
+
+## Safety locks (defaults proposed 10 Dec 2026, awaiting Mattias)
+
+| Lock | Default | Raise with |
+| --- | --- | --- |
+| Total average load | 30 % of the reference link | `--allow-high` (100 %) |
+| DCP Identify | 200 frames/s | `--allow-high` (5000/s) |
+| ARP | 1000 frames/s | `--allow-high` (20000/s) |
+| Step with traffic | 60 s | `--allow-high` (600 s) |
+| Whole scenario | 15 min | `--allow-high` (60 min) |
+| Peaks above the cap, random-source ARP, duplicate IP | refused | `--allow-disruptive` |
+| Load adapter | named by MAC, no default; refused if it has IPv4 or carries the route to a `--protect` IP | `--allow-ipv4` |
+| Network name | typed at start (or `--network`) and must match the scenario | – |
+| Rate guard | stops if one second carries more than the cap + 10 % | – |
+| Stop | Esc, q, Ctrl+C, `pnlast stop` from another window | – |
+| Watchdog | `--watchdog IP`: stops after 3 missed pings in a row | – |
+
+The limits live in `pnlast/scenario.py` (`Limits`).
+
+## Use
+
+```
+python3 -m pnlast adapters                       # find the load adapter's MAC
+python3 -m pnlast validate scenarios/02-dcp-olosta-namn.toml
+python3 -m pnlast run scenarios/02-dcp-olosta-namn.toml --dry-run dcp.pcap   # nothing sent, open in Wireshark
+sudo python3 -m pnlast run scenarios/02-dcp-olosta-namn.toml --adapter aa:bb:cc:dd:ee:ff \
+     --protect 192.168.1.20 --ntp pool.ntp.org
+```
+
+Every run writes to `pnlast-logs/`:
+
+- `pnlast-<time>-<name>.jsonl`: step log, one line per event (`run_start`, `step_start`, `rate` every
+  second, `step_end`, `stop`, `run_end`, `clock_check`), with UTC and local time.
+- `pnlast-<time>-<name>.facit.json`: facit in the shape of Profinet-analys
+  `tester/riggdata/*.facit.json`, built from each step's `expect` / `expect_not`. Put it next to the
+  analyzer's felsökningslogg (set `"logg"` to its file name) and `t35.js` checks the diagnoses.
+
+## Scenario file
+
+```toml
+name = "DCP Identify, olosta namn"
+network = "rigg"                 # typed at start
+adapter = "aa:bb:cc:dd:ee:ff"    # or --adapter
+reference_link_mbit = 100
+
+[[step]]
+module = "dcp_identify"
+names = "unresolved"
+rate_fps = 15
+hold_s = 60
+check_before_end_s = 10          # facit check time, before the step ends
+expect = [{ rule = "dcp", severity = "varning" }]   # also: link, devices, title, active
+
+[[step]]
+module = "pause"
+hold_s = 120
+expect = [{ rule = "dcp", active = false }]
+```
+
+## Platforms
+
+- **Linux** (the Protectli box): raw packet socket, run with `sudo`. Measured on a virtual cable:
+  148,800 frames/s with 64-byte frames (100 Mbit line rate) without lag.
+- **Windows** (laptop): Npcap (`wpcap.dll`), timer at 1 ms. Not yet tested on a real adapter.
+  Unbind IPv4 on the load adapter.
+
+Python 3.10+ (3.10 needs `pip install tomli`). No other dependencies.
+
+## Tests
+
+```
+python3 -m unittest discover -s tests -t .           # unit + dry-run (+ veth tests when root)
+sudo python3 -m unittest tests.test_veth -v          # real sending through a veth pair
+```
+
+GitHub Actions runs them on Ubuntu 22.04 (Python 3.10 and 3.12, veth as root) and Windows.

@@ -1,0 +1,31 @@
+# Rig scenario 4: unicast to a MAC no switch has learned. Every switch floods it to all
+# ports, including the INspektor's port, so the INspektor's net load rises everywhere.
+# App rule: lastpeak (INspektor highest load, warning 20 %, critical 50 %).
+name = "Okand unicast (flod till alla portar)"
+network = "rigg"
+reference_link_mbit = 100
+
+[[step]]
+name = "10 %"
+module = "unknown_unicast"
+rate_pct = 10
+hold_s = 60
+expect_not = ["lastpeak"]
+
+[[step]]
+name = "25 % (varning)"
+module = "unknown_unicast"
+rate_pct = 25
+hold_s = 60
+[[step]]
+name = "25 % forts."
+module = "unknown_unicast"
+rate_pct = 25
+hold_s = 60
+expect = [{ rule = "lastpeak", severity = "varning" }]
+
+[[step]]
+name = "efter"
+module = "pause"
+hold_s = 120
+expect = [{ rule = "lastpeak", active = false }]

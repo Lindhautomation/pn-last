@@ -1,0 +1,33 @@
+name: Tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-22.04   # same Ubuntu as the Protectli box
+    strategy:
+      matrix:
+        python: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install "tomli>=2" scapy
+      - name: Unit and dry-run tests
+        run: python -m unittest discover -s tests -t . -v
+      - name: Real sending through a veth pair (root)
+        run: sudo -E env "PATH=$PATH" python -m unittest tests.test_veth -v
+  windows:
+    runs-on: windows-latest   # parsing, limits, dry run, CLI; Npcap sending is tested in the rig
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m unittest discover -s tests -t . -v
+      - run: python -m pnlast adapters

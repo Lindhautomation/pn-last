@@ -1,0 +1,16 @@
+[project]
+name = "pnlast"
+version = "0.1.0"
+description = "PN-Last: scriptable PROFINET net load generator (step 1 of the disturbance box)"
+requires-python = ">=3.10"
+dependencies = ["tomli>=2; python_version < '3.11'"]
+
+[project.scripts]
+pnlast = "pnlast.cli:main"
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["pnlast"]

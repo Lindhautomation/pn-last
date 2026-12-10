@@ -1,0 +1,56 @@
+# Rig scenario 2: DCP Identify for names nobody has (unresolved-name search, as PI counts it).
+# Only frames/s here, from 5/s: PRONetLoad's smallest step (1 %) was about 10 Mbit = a storm
+# that made the INspektor stop answering on 10 Dec.
+# App rule: dcp (today frames/s: warning above 10/s, critical above 20/s; to be changed to
+# PI's unresolved-name count, Mattias 8 Dec). Every device sees DCP multicast, but nobody
+# answers a name that doesn't exist, so the devices get almost no extra work.
+name = "DCP Identify, olosta namn, steg"
+network = "rigg"
+reference_link_mbit = 100
+
+[[step]]
+name = "5/s (under gransen)"
+module = "dcp_identify"
+names = "unresolved"
+name_count = 10
+rate_fps = 5
+hold_s = 60
+expect_not = ["dcp"]
+
+[[step]]
+name = "15/s (varning)"
+module = "dcp_identify"
+names = "unresolved"
+name_count = 10
+rate_fps = 15
+hold_s = 60
+[[step]]
+name = "15/s forts."
+module = "dcp_identify"
+names = "unresolved"
+name_count = 10
+rate_fps = 15
+hold_s = 60
+expect = [{ rule = "dcp", severity = "varning" }]
+
+[[step]]
+name = "30/s (kritiskt)"
+module = "dcp_identify"
+names = "unresolved"
+name_count = 10
+rate_fps = 30
+hold_s = 60
+[[step]]
+name = "30/s forts."
+module = "dcp_identify"
+names = "unresolved"
+name_count = 10
+rate_fps = 30
+hold_s = 60
+expect = [{ rule = "dcp", severity = "fel" }]
+
+[[step]]
+name = "efter"
+module = "pause"
+hold_s = 120
+expect = [{ rule = "dcp", active = false }]

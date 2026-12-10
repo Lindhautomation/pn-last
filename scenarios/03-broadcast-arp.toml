@@ -1,0 +1,37 @@
+# Rig scenario 3: ARP broadcast from the tool's own MAC (no random addresses, so no
+# MAC-table flooding and no new-IP security finding).
+# App rule: storm (warning from 1000 broadcasts/s, critical from 5000/s = INspektor default).
+# NOTE: the ARP cap (1000/s) is at the warning limit, so the warning step needs --allow-high.
+# On 10 Dec the INspektor's broadcast counter stayed 0 during PRONetLoad's ARP storm; this
+# scenario checks that again with known rates.
+name = "Broadcast (ARP), steg"
+network = "rigg"
+reference_link_mbit = 100
+
+[[step]]
+name = "300/s"
+module = "arp"
+target_ip = "192.168.1.254"
+rate_fps = 300
+hold_s = 60
+expect_not = ["storm"]
+
+[[step]]
+name = "1500/s (varning, kraver --allow-high)"
+module = "arp"
+target_ip = "192.168.1.254"
+rate_fps = 1500
+hold_s = 60
+[[step]]
+name = "1500/s forts."
+module = "arp"
+target_ip = "192.168.1.254"
+rate_fps = 1500
+hold_s = 60
+expect = [{ rule = "storm", severity = "varning" }]
+
+[[step]]
+name = "efter"
+module = "pause"
+hold_s = 120
+expect = [{ rule = "storm", active = false }]

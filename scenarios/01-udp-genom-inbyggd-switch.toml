@@ -1,0 +1,71 @@
+# Rig scenario 1: unicast UDP load to et200sp (192.168.1.10), through PROmesh P2 and the
+# built-in switch of et200s. Repeats the PRONetLoad test of 10 Dec with exact rates.
+# App rule: lastdev (built-in switch, warning 3 %, critical 15 %). The INspektor does not
+# see this unicast load (10 Dec), so the switch's SNMP port load carries the diagnosis.
+#
+# Each load is held for 2 x 60 s (step limit 60 s) so the analyzer has time to read it;
+# the facit check sits in the second half.
+name = "UDP genom inbyggd switch (et200s -> et200sp)"
+network = "rigg"
+# adapter = "aa:bb:cc:dd:ee:ff"   # load adapter MAC, or give --adapter on the command line
+reference_link_mbit = 100
+
+[[step]]
+name = "baslinje"
+module = "pause"
+hold_s = 60
+expect_not = ["lastdev", "last"]
+
+[[step]]
+name = "2 % (under gransen)"
+module = "udp"
+dst_mac = "28:63:36:e9:6f:dd"
+dst_ip = "192.168.1.10"
+rate_pct = 2
+hold_s = 60
+[[step]]
+name = "2 % forts."
+module = "udp"
+dst_mac = "28:63:36:e9:6f:dd"
+dst_ip = "192.168.1.10"
+rate_pct = 2
+hold_s = 60
+expect_not = ["lastdev"]
+
+[[step]]
+name = "6 % (varning)"
+module = "udp"
+dst_mac = "28:63:36:e9:6f:dd"
+dst_ip = "192.168.1.10"
+rate_pct = 6
+hold_s = 60
+[[step]]
+name = "6 % forts."
+module = "udp"
+dst_mac = "28:63:36:e9:6f:dd"
+dst_ip = "192.168.1.10"
+rate_pct = 6
+hold_s = 60
+expect = [{ rule = "lastdev", severity = "varning" }]
+
+[[step]]
+name = "20 % (kritiskt)"
+module = "udp"
+dst_mac = "28:63:36:e9:6f:dd"
+dst_ip = "192.168.1.10"
+rate_pct = 20
+hold_s = 60
+[[step]]
+name = "20 % forts."
+module = "udp"
+dst_mac = "28:63:36:e9:6f:dd"
+dst_ip = "192.168.1.10"
+rate_pct = 20
+hold_s = 60
+expect = [{ rule = "lastdev", severity = "fel" }]
+
+[[step]]
+name = "efter: diagnosen ska bli lost"
+module = "pause"
+hold_s = 120
+expect = [{ rule = "lastdev", active = false }]

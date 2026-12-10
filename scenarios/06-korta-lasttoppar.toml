@@ -1,0 +1,26 @@
+# Rig scenario 6: short load peaks. 5 ms bursts at 60 % of 100 Mbit once a second, average
+# only 0.3 %. Shows whether the INspektor's highest load is per millisecond (Mattias 8 Dec)
+# or per second: per ms gives lastpeak (60 %), per second gives nothing.
+# Peaks above the 30 % cap need --allow-disruptive.
+name = "Korta lasttoppar (5 ms, 60 %)"
+network = "rigg"
+reference_link_mbit = 100
+
+[[step]]
+name = "toppar 5 ms / 1 s"
+module = "unknown_unicast"
+rate_pct = 60
+peak = { burst_ms = 5, every_s = 1 }
+hold_s = 60
+[[step]]
+name = "toppar forts."
+module = "unknown_unicast"
+rate_pct = 60
+peak = { burst_ms = 5, every_s = 1 }
+hold_s = 60
+# no expect: this step answers a question (per ms or per s), see the step log + INspektor
+
+[[step]]
+name = "efter"
+module = "pause"
+hold_s = 120

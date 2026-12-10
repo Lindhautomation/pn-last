@@ -1,0 +1,30 @@
+# Rig scenario 5: non-PROFINET multicast (239.255.80.1). Switches without IGMP snooping
+# flood it to every port, like the DCP storm on 10 Dec but without the DCP answers.
+# Expected: lastpeak warning at 25 % (INspektor sees the flood); to be confirmed in the rig.
+name = "Multicast"
+network = "rigg"
+reference_link_mbit = 100
+
+[[step]]
+name = "5 %"
+module = "multicast"
+rate_pct = 5
+hold_s = 60
+expect_not = ["lastpeak"]
+
+[[step]]
+name = "25 %"
+module = "multicast"
+rate_pct = 25
+hold_s = 60
+[[step]]
+name = "25 % forts."
+module = "multicast"
+rate_pct = 25
+hold_s = 60
+expect = [{ rule = "lastpeak", severity = "varning" }]
+
+[[step]]
+name = "efter"
+module = "pause"
+hold_s = 120
