@@ -163,8 +163,8 @@ def parse(data: dict, src_mac: bytes = F.DEFAULT_SRC_MAC, path: str = "") -> Sce
         expect_not = s.get("expect_not", [])
         disturb = None
         if "disturb" in s:
-            if not isinstance(s["disturb"], dict) or set(s["disturb"]) - {"fault", "level", "every_s", "direction"}:
-                raise ScenarioError(f"step {i}: disturb takes fault, level, every_s and direction, "
+            if not isinstance(s["disturb"], dict) or set(s["disturb"]) - {"fault", "level", "every_s", "per_hour", "direction"}:
+                raise ScenarioError(f"step {i}: disturb takes fault, level, every_s (or per_hour) and direction, "
                                     'e.g. disturb = { fault = "break", level = 200, every_s = 10 }')
             try:
                 disturb = faults.check_request({**s["disturb"], "time_s": hold})

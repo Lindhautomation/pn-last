@@ -1,0 +1,55 @@
+# Chaos Box scenario 10: exact frame gaps at the limits the analyzer checks (Profinet-analys 0.2.81):
+# any gap = yellow, 2 in a row = red, 10 gaps per hour = red, 3 in a row = the PLC watchdog (default).
+# Run it from the web page of the box (tab Scenarier). The box must sit in the link under test
+# and its placement must be confirmed. Needs no flags. Every device behind the box gets the same gaps.
+# The whole run fits the 15 minute limit; the step with 60 per hour gives 5 gaps in 5 minutes.
+# How the analyzer turns that into gaps per hour is one of the things this run shows.
+# Answer key: NOT set yet. The expect lines are added together with Mattias after the first rig
+# run, when we have seen what the INspektor reports at each step.
+name = "Storning: ramluckor vid analysatorns granser"
+network = "rigg"
+
+[[step]]
+name = "fore (ostord)"
+module = "pause"
+hold_s = 60
+
+[[step]]
+name = "1 ramlucka, en gang (analysator: gul)"
+hold_s = 30
+disturb = { fault = "gap", level = 1 }
+
+[[step]]
+name = "paus"
+module = "pause"
+hold_s = 120
+
+[[step]]
+name = "2 i rad, en gang (analysator: rod)"
+hold_s = 30
+disturb = { fault = "gap", level = 2 }
+
+[[step]]
+name = "paus"
+module = "pause"
+hold_s = 120
+
+[[step]]
+name = "1 ramlucka 60 ganger per timme i 5 min (over 10 per timme: rod)"
+hold_s = 300
+disturb = { fault = "gap", level = 1, per_hour = 60 }
+
+[[step]]
+name = "paus"
+module = "pause"
+hold_s = 60
+
+[[step]]
+name = "3 i rad, en gang (watchdog 3 cykler: enheten kan falla ur)"
+hold_s = 30
+disturb = { fault = "gap", level = 3 }
+
+[[step]]
+name = "efter"
+module = "pause"
+hold_s = 120

@@ -272,7 +272,8 @@ class Controller:
             pv = self.box.placement_view()
             box = {"disturbing": d["running"], "disturbance": d["current"], "last_disturbance": d["last"],
                    "test_running": self.tests.running, "placement_ok": pv["ok"], "placement_text": pv["text"],
-                   "placement_differs": pv["differs"], "placement_stored": bool(pv["stored"])}
+                   "placement_differs": pv["differs"], "placement_stored": bool(pv["stored"]),
+                   "clamp": d["clamp"], "gap_ok": d["gap_ok"], "marks": d["marks"], "analyzer": d["analyzer"]}
         return {"version": VERSION, "state": self.state, "simulate": self.simulate, "now": time.time(), "box": box,
                 "adapter": ({"name": self.adapter.name, "mac": self.adapter.mac, "ipv4": self.adapter.ipv4,
                              "speed_mbit": self.adapter.speed_mbit} if self.adapter else None),

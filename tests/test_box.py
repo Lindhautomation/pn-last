@@ -6,6 +6,7 @@ need the netem function and are skipped where it is missing."""
 import json
 import os
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -215,10 +216,57 @@ class SimulatedBox(unittest.TestCase):
         self.assertFalse(j["ok"])
         self.assertIn("at most 100", j["errors"][0])
 
+    def test_frame_gaps_and_shield_current(self):
+        self.call("/api/placement", {"a": {"ip": "192.168.1.5"}, "b": {"ip": "192.168.1.10"}})
+        # frames in a row, times per hour: the values the analyzer counts
+        code, j = self.call("/api/disturb", {"fault": "gap", "level": 2, "per_hour": 3600, "time_s": 3})
+        self.assertTrue(j.get("ok"), j)
+        self.assertIn("2 frames in a row", j["text"])
+        self.assertIn("3600 times per hour", j["text"])
+        self.assertTrue(self.wait(lambda: self.ctl.dist.current.get("breaks", 0) >= 2))
+        self.call("/api/stop", {})
+        self.assertTrue(self.wait(lambda: not self.ctl.dist.running))
+        code, j = self.call("/api/disturb", {"fault": "gap", "level": 2.5, "time_s": 3})
+        self.assertIn("whole number", j["error"])
+        code, j = self.call("/api/disturb", {"fault": "gap", "level": 11, "time_s": 3})
+        self.assertIn("at most 10", j["error"])
+        # the marks on the knobs come from the analyzer's limits
+        d = self.call("/api/box")[1]["disturb"]
+        self.assertEqual([m[0] for m in d["marks"]["gap"]["level"]], [1, 2, 3])
+        self.assertEqual([m[0] for m in d["marks"]["shield"]["level"]], [30, 100])
+        self.assertTrue(d["clamp"]["connected"])        # the simulated injector
+        # shield current: the level is reached by a ramp and held, the relay opens at stop
+        code, j = self.call("/api/disturb", {"fault": "shield", "level": 40, "time_s": 20})
+        self.assertTrue(j.get("ok"), j)
+        clamp = self.ctl.dist.clamp
+        self.assertTrue(self.wait(lambda: abs(clamp.measured_ma - 40) < 4, 10), clamp.status())
+        self.assertTrue(clamp.backend.relay_closed)
+        self.assertLessEqual(clamp.measured_ma, 40 * 1.3)
+        self.call("/api/stop", {})
+        self.assertTrue(self.wait(lambda: not self.ctl.dist.running))
+        self.assertFalse(clamp.backend.relay_closed)
+        self.assertEqual(clamp.backend.drive, 0.0)
+        # open circuit: full drive without current ends with a hard stop and a plain reason
+        clamp.backend.open_circuit = True
+        self.call("/api/disturb", {"fault": "shield", "level": 40, "time_s": 60})
+        self.assertTrue(self.wait(lambda: self.ctl.beat() or not self.ctl.dist.running, 30))
+        self.assertEqual(self.ctl.dist.last["result"], "error")
+        self.assertIn("no current", self.ctl.dist.last["reason"])
+        self.assertFalse(clamp.backend.relay_closed)
+        clamp.backend.open_circuit = False
+
+    def test_no_injector_on_a_real_box(self):
+        from pnlast.clamp import Clamp
+        c = Clamp(simulate=False)
+        self.assertFalse(c.connected)
+        with self.assertRaises(BoxError):
+            c.start(30)
+        self.assertIn("not connected", c.status()["problem"])
+
     def test_first_day_tests(self):
         code, j = self.call("/api/firsttest", {"test": "drop"})
         self.assertIn("bench loop", j["error"])
-        for t in ("bridge", "transparent", "lldp", "netem", "drop", "break", "jitter"):
+        for t in ("bridge", "transparent", "lldp", "netem", "drop", "break", "jitter", "gapfilter", "gap"):
             code, j = self.call("/api/firsttest", {"test": t, "bench_confirmed": True})
             self.assertEqual(code, 200, j)
             self.assertTrue(self.wait(lambda: not self.ctl.tests.running))
@@ -315,6 +363,67 @@ class RealBridge(unittest.TestCase):
         # afterwards the link is clean again
         r = self.run_test("transparent")
         self.assertTrue(r["ok"], r)
+
+    def test_5_exact_frame_gaps(self):
+        if not self.dist.gap_ok:
+            self.skipTest("the frame gap filter cannot be loaded here: " + self.dist.gap_problem)
+        r = self.run_test("gap")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["detail"]["gap_lengths"], [3])
+        r = self.run_test("transparent")
+        self.assertTrue(r["ok"], r)
+
+    def test_6_gaps_only_in_cyclic_profinet_frames(self):
+        """2 in a row: each cyclic flow loses exactly 2 frames, alarms and other traffic lose none."""
+        if not self.dist.gap_ok:
+            self.skipTest("the frame gap filter cannot be loaded here: " + self.dist.gap_problem)
+        rx = B.filtered_socket("cbtB0", 0x8892)
+        rx.settimeout(0.3)
+        rx2 = B.filtered_socket("cbtB0", 0x0806)
+        rx2.settimeout(0.3)
+        tx = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, 0)
+        tx.bind(("cbtA0", 0))
+        mac = bytes.fromhex("020000000001")
+        head = bytes.fromhex("020000000002") + mac
+
+        def pn(fid, i, vlan=False):
+            tag = bytes.fromhex("8100c000") if vlan else b""
+            return (head + tag + b"\x88\x92" + struct.pack("!HH", fid, i)).ljust(64, b"\x00")
+        self.dist.start({"fault": "gap", "level": 2, "every_s": 0, "time_s": 20}, check_placement=False)
+        try:
+            time.sleep(0.5)
+            for i in range(10):
+                tx.send(pn(0x8001, i))                 # cyclic data, flow 1
+                tx.send(pn(0x8002, i, vlan=True))      # cyclic data with VLAN tag, flow 2
+                tx.send(pn(0xFE01, i))                 # alarm: never touched
+                tx.send((b"\xff" * 6 + mac + b"\x08\x06").ljust(60, b"\x00"))   # ARP: never touched
+                time.sleep(0.005)
+            got: dict[int, list[int]] = {}
+            arps = 0
+            for sock in (rx, rx2):
+                while True:
+                    try:
+                        data, addr = sock.recvfrom(2048)
+                    except socket.timeout:
+                        break
+                    if addr[2] == B.PACKET_OUTGOING or data[6:12] != mac:
+                        continue
+                    if sock is rx2:
+                        arps += 1
+                        continue
+                    off = 18 if data[12:14] == b"\x81\x00" else 14
+                    fid, i = struct.unpack("!HH", data[off:off + 4])
+                    got.setdefault(fid, []).append(i)
+        finally:
+            self.dist.request_stop("test ended")
+            self.dist.join(5)
+            for x in (rx, rx2, tx):
+                x.close()
+        self.assertEqual(got.get(0x8001), list(range(2, 10)), got)
+        self.assertEqual(got.get(0x8002), list(range(2, 10)), got)
+        self.assertEqual(got.get(0xFE01), list(range(10)), got)
+        self.assertEqual(arps, 10)
+        self.assertEqual(self.dist.last["result"], "stopped")
 
 
 if __name__ == "__main__":

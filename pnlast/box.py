@@ -157,14 +157,21 @@ def probe_summary(sent: int, got: dict[int, tuple[float, int]], order: list[int]
     """Result of a probe run. got: seq -> (delay_s, arrival index)."""
     lost = [i for i in range(sent) if i not in got]
     longest = run = 0
+    runs: list[int] = []          # length of every gap (frames in a row that are missing)
     for i in range(sent):
-        run = run + 1 if i not in got else 0
+        if i not in got:
+            run += 1
+        elif run:
+            runs.append(run)
+            run = 0
         longest = max(longest, run)
+    if run:
+        runs.append(run)
     delays = sorted(d for d, _ in got.values())
     out_of_order = sum(1 for a, b in zip(order, order[1:]) if b < a)
     res = {"sent": sent, "received": len(got), "lost": len(lost),
            "lost_pct": round(100.0 * len(lost) / sent, 3) if sent else 0.0,
-           "longest_gap": longest, "out_of_order": out_of_order}
+           "longest_gap": longest, "gaps": len(runs), "gap_lengths": sorted(set(runs)), "out_of_order": out_of_order}
     if delays:
         res.update(delay_min_us=round(delays[0] * 1e6), delay_avg_us=round(sum(delays) / len(delays) * 1e6),
                    delay_p99_us=round(delays[min(len(delays) - 1, int(len(delays) * 0.99))] * 1e6),
@@ -496,6 +503,8 @@ def simulated_probe(count: int, fault: dict | None) -> dict:
     f = fault or {}
     for i in range(count):
         if f.get("fault") == "drop" and rnd.random() * 100 < f.get("level", 0):
+            continue
+        if f.get("fault") == "gap" and i % 1000 < int(f.get("level", 0)):
             continue
         if f.get("fault") == "break" and 200 <= i < 200 + int(f.get("level", 0)):
             continue
