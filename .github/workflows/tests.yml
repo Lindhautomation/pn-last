@@ -22,6 +22,12 @@ jobs:
         run: python -m unittest discover -s tests -t . -v
       - name: Real sending through a veth pair (root)
         run: sudo -E env "PATH=$PATH" python -m unittest tests.test_veth -v
+      - name: The disturbance function of Linux (netem), when the runner has it
+        run: |
+          sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" || true
+          sudo modprobe sch_netem || true
+      - name: Real bridge on virtual cables, placement and disturbances (root)
+        run: sudo -E env "PATH=$PATH" python -m unittest tests.test_box -v
   windows:
     runs-on: windows-latest   # parsing, limits, dry run, CLI; Npcap sending is tested in the rig
     steps:
@@ -31,3 +37,21 @@ jobs:
           python-version: "3.12"
       - run: python -m unittest discover -s tests -t . -v
       - run: python -m pnlast adapters
+  web:
+    runs-on: ubuntu-22.04   # the web page in a real browser against `pnlast serve --simulate`
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm install --no-save playwright@1 && npx playwright install --with-deps chromium
+      - run: node tests/ui_test.js
+        timeout-minutes: 5
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: tests/screenshots/

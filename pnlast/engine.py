@@ -45,6 +45,7 @@ class StepLog:
         self.f = open(path, "w", encoding="utf-8") if path else None
         self.records: list[dict] = []
         self.lock = threading.Lock()
+        self.listeners: list = []
 
     def write(self, event: str, t: float | None = None, **fields):
         t = time.time() if t is None else t
@@ -55,6 +56,8 @@ class StepLog:
             if self.f:
                 self.f.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 self.f.flush()
+        for fn in self.listeners:
+            fn(rec)
         return rec
 
     def close(self):
@@ -88,6 +91,13 @@ def _times(stream: Stream, t0: float, t_end: float):
         k += 1
 
 
+def _disturb_text(st: Step) -> str:
+    if not st.disturb:
+        return ""
+    from .faults import describe
+    return describe(st.disturb).rsplit(", for ", 1)[0]
+
+
 class Engine:
     def __init__(self, scenario: Scenario, sender, log: StepLog, stop: Stop, max_pct: float,
                  virtual: bool | None = None):
@@ -99,6 +109,7 @@ class Engine:
         self.virtual = sender.virtual if virtual is None else virtual
         self.totals = {"frames": 0, "bytes": 0}
         self.lag_events = 0
+        self.disturber = None        # set by the server on the box: runs the disturbance steps
 
     # ------------------------------------------------------------------
     def run(self) -> str:
@@ -114,8 +125,23 @@ class Engine:
                 break
             if self.virtual:
                 vt = self._run_step_virtual(st, vt)
-            else:
+                continue
+            if st.disturb:
+                if not self.disturber:
+                    self.stop.set(f"step {st.index} is a disturbance: run this scenario from the web page of the box")
+                    break
+                try:
+                    self.disturber.start({**st.disturb, "time_s": st.hold_s}, check_placement=False,
+                                         log=self.log, step=st.index)
+                except Exception as e:
+                    self.stop.set(f"step {st.index}: the disturbance did not start: {e}")
+                    break
+            try:
                 self._run_step_real(st)
+            finally:
+                if st.disturb:
+                    self.disturber.request_stop("the step ended")
+                    self.disturber.join(5)
         if self.stop.is_set():
             result = "stopped"
             self.log.write("stop", vt if self.virtual else None, reason=self.stop.reason)
@@ -132,6 +158,7 @@ class Engine:
                                  "params": {k: v for k, v in s.source.params.items()
                                             if k not in ("module", "rate_fps", "rate_mbit", "rate_pct", "peak")}}
                                 for s in st.streams],
+                       disturb=st.disturb, disturb_text=_disturb_text(st),
                        expect=st.expect, expect_not=st.expect_not,
                        check_before_end_s=st.check_before_end_s)
 
@@ -185,7 +212,7 @@ class Engine:
             nt = next(gens[i], None)
             if nt is not None:
                 heapq.heappush(heap, (nt, i))
-        while win_start + 1.0 <= t_end + 1e-9 and not st.is_pause:
+        while win_start + 1.0 <= t_end + 1e-9 and st.streams:
             self._rate_record(st, win_start + 1.0, 1.0, counts)
             win_start, counts = win_start + 1.0, {}
         self.totals["frames"] += frames
@@ -200,7 +227,7 @@ class Engine:
         wall = lambda p: wall0 + (p - p0)  # noqa: E731
         self._step_start(st, wall0)
         hold = st.hold_s
-        if st.is_pause:
+        if not st.streams:
             self.stop.wait(hold)
             self._step_end(st, wall(time.perf_counter()), 0, 0, time.perf_counter() - p0)
             return

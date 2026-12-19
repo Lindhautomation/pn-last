@@ -1,0 +1,98 @@
+#!/bin/sh
+# Chaos Box: one-time installation on the Protectli VP2420e (Ubuntu Server 22.04).
+#
+# Run it once, from the folder of the program, on the day the computer arrives:
+#     sudo sh install.sh
+# It installs what the program needs, sets up the web page as a service that starts with
+# the computer, and ends by printing the address of the web page. After that everything is
+# done from the web page.
+#
+# It changes nothing in the network settings of the control link (WiFi). The four wired
+# ports are used like this, and can be changed in /etc/chaosbox.conf afterwards:
+#     port 1 and 2: the inline bridge (1 towards the PLC, 2 towards the devices), no address
+#     port 3:       net load, and sender of the bench loop
+#     port 4:       receiver of the bench loop
+# NOT YET RUN ON THE REAL COMPUTER (written 19 Dec 2026, before it arrived).
+set -eu
+
+[ "$(id -u)" = 0 ] || { echo "Run it with sudo: sudo sh install.sh"; exit 1; }
+HERE=$(cd "$(dirname "$0")" && pwd)
+CONF=/etc/chaosbox.conf
+UNIT=/etc/systemd/system/chaosbox.service
+
+echo "1/4 Installing what the program needs ..."
+apt-get update -q
+apt-get install -y -q python3 python3-tomli iproute2 ethtool avahi-daemon "linux-modules-extra-$(uname -r)" || {
+    echo "The installation of packages failed. Is the WiFi connected to the internet?"; exit 1; }
+
+echo "2/4 Settings ..."
+if [ ! -f "$CONF" ]; then
+    # the four wired ports in the order the system numbers them (enp1s0 ... on this computer)
+    set -- $(ls /sys/class/net | grep -E '^(en|eth)' | sort | head -4)
+    if [ $# -lt 4 ]; then
+        echo "Found only $# wired ports ($*). Write the port names in $CONF by hand and run the script again."
+        printf 'PORT_PLC=\nPORT_DEVICES=\nPORT_LOAD=\nPORT_TEST_RECV=\nTOKEN=%s\nPORT=8470\n' \
+            "$(python3 -c 'import secrets; print(secrets.token_urlsafe(9))')" > "$CONF"
+        chmod 600 "$CONF"
+        exit 1
+    fi
+    cat > "$CONF" <<CONFEOF
+# Chaos Box settings. Change a line, then: sudo systemctl restart chaosbox
+PORT_PLC=$1
+PORT_DEVICES=$2
+PORT_LOAD=$3
+PORT_TEST_RECV=$4
+# the access token is part of the address of the web page
+TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(9))')
+PORT=8470
+CONFEOF
+    chmod 600 "$CONF"
+fi
+. "$CONF"
+for p in "$PORT_PLC" "$PORT_DEVICES" "$PORT_LOAD" "$PORT_TEST_RECV"; do
+    [ -d "/sys/class/net/$p" ] || { echo "Port '$p' in $CONF does not exist."; exit 1; }
+done
+
+echo "3/4 The service ..."
+mkdir -p /var/lib/chaosbox/logs /var/lib/chaosbox/state
+cat > "$UNIT" <<UNITEOF
+[Unit]
+Description=Chaos Box web page, bridge and disturbances
+After=network.target
+
+[Service]
+EnvironmentFile=$CONF
+WorkingDirectory=$HERE
+# the test ports must be up and without address before the program starts
+ExecStartPre=/bin/sh -c 'for p in \${PORT_LOAD} \${PORT_TEST_RECV}; do ip addr flush dev \$\$p; ip link set \$\$p up; done'
+ExecStart=/usr/bin/python3 -m pnlast serve --bridge \${PORT_PLC},\${PORT_DEVICES} --adapter \${PORT_LOAD} --test-ports \${PORT_LOAD},\${PORT_TEST_RECV} --token \${TOKEN} --port \${PORT} --log-dir /var/lib/chaosbox/logs --state-dir /var/lib/chaosbox/state
+# whatever happens to the program, no disturbance may stay on the link
+ExecStopPost=/bin/sh -c 'tc qdisc del dev \${PORT_PLC} root 2>/dev/null; tc qdisc del dev \${PORT_DEVICES} root 2>/dev/null; true'
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+UNITEOF
+systemctl daemon-reload
+systemctl enable chaosbox >/dev/null 2>&1
+systemctl restart chaosbox
+
+echo "4/4 Checking that the web page answers ..."
+i=0
+until python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:$PORT/', timeout=2)" 2>/dev/null; do
+    i=$((i + 1))
+    if [ "$i" -gt 15 ]; then
+        echo "The web page does not answer. This is what the program says:"
+        journalctl -u chaosbox -n 20 --no-pager
+        exit 1
+    fi
+    sleep 1
+done
+
+echo
+echo "READY. Open one of these addresses on the laptop or the phone (same WiFi):"
+echo "    http://$(hostname).local:$PORT/?token=$TOKEN"
+for a in $(hostname -I); do echo "    http://$a:$PORT/?token=$TOKEN"; done
+echo "Then go to the tab Hälsa. Ports: $PORT_PLC towards the PLC, $PORT_DEVICES towards the devices,"
+echo "$PORT_LOAD net load and bench loop sender, $PORT_TEST_RECV bench loop receiver."

@@ -1,0 +1,42 @@
+# Chaos Box scenario 8: silent breaks. Everything is deleted for a short time, the link stays up.
+# Run it from the web page of the box (tab Scenarier), with the placement confirmed. Needs no flags.
+# In this first form the break is timed in milliseconds, not counted in frames: at a 2 ms cycle
+# 10 ms is about 5 frames in a row. Exact frame counts come with the kernel filter.
+# Answer key: NOT set yet (see scenario 7).
+name = "Storning: tysta avbrott, steg"
+network = "rigg"
+
+[[step]]
+name = "fore (ostord)"
+module = "pause"
+hold_s = 60
+
+[[step]]
+name = "10 ms var 10:e s"
+hold_s = 120
+disturb = { fault = "break", level = 10, every_s = 10 }
+
+[[step]]
+name = "paus"
+module = "pause"
+hold_s = 60
+
+[[step]]
+name = "50 ms var 10:e s"
+hold_s = 120
+disturb = { fault = "break", level = 50, every_s = 10 }
+
+[[step]]
+name = "paus"
+module = "pause"
+hold_s = 60
+
+[[step]]
+name = "500 ms var 30:e s (enheter kan falla ur)"
+hold_s = 120
+disturb = { fault = "break", level = 500, every_s = 30 }
+
+[[step]]
+name = "efter"
+module = "pause"
+hold_s = 180

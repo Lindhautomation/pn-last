@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chaos Box</title>
+<!-- Functional first version. The four tabs and their order are Josef's (Trafik, Scenarier, Hälsa, Logg);
+     he does the visual design later. All logic is in the <script> at the bottom and talks only to the
+     REST API (/api/...), so the look can change without moving any function. -->
+<style>
+  :root { --red:#c62828; --bg:#f6f7f9; --card:#fff; --line:#d9dde3; --text:#1d2329; --muted:#66707a; --ok:#2e7d32; --warn:#b26a00; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+  header { position:sticky; top:0; z-index:10; display:flex; align-items:center; gap:16px; padding:10px 16px;
+           background:#20262d; color:#fff; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; }
+  #state { padding:3px 10px; border-radius:12px; font-weight:600; background:#4b5560; }
+  #state.running { background:var(--ok); } #state.stopping { background:var(--warn); }
+  #now { flex:1; min-width:200px; }
+  #stopBtn { font-size:20px; font-weight:700; padding:12px 32px; border:0; border-radius:8px; background:var(--red);
+             color:#fff; cursor:pointer; box-shadow:0 2px 6px rgba(0,0,0,.3); }
+  #stopBtn:active { transform:translateY(1px); }
+  main { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px; padding:14px; }
+  @media (max-width:1000px) { main { grid-template-columns:minmax(0,1fr); } }
+  section { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 14px; min-width:0; }
+  section.wide { grid-column:1 / -1; }
+  h2 { font-size:15px; margin:0 0 8px; }
+  table { border-collapse:collapse; width:100%; }
+  th, td { text-align:left; padding:4px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { font-weight:600; color:var(--muted); font-size:12px; }
+  tr.sel { background:#e8f0fe; } tr.click { cursor:pointer; } tr.click:hover { background:#f0f4fa; }
+  tr.cur { background:#e6f4ea; font-weight:600; } tr.done td { color:var(--muted); }
+  textarea { width:100%; min-height:220px; font:12px/1.4 ui-monospace, Consolas, monospace; }
+  input[type=text], input[type=number], select { padding:4px 6px; border:1px solid var(--line); border-radius:4px; font:inherit; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin:6px 0; }
+  .row label { display:flex; gap:4px; align-items:center; }
+  button { padding:6px 14px; border:1px solid var(--line); border-radius:6px; background:#fff; cursor:pointer; font:inherit; }
+  button.go { background:var(--ok); color:#fff; border-color:var(--ok); font-weight:600; }
+  button:disabled { opacity:.5; cursor:default; }
+  .msg { white-space:pre-wrap; font-size:13px; margin-top:6px; }
+  .err { color:var(--red); } .okc { color:var(--ok); } .muted { color:var(--muted); }
+  .tag { display:inline-block; padding:0 6px; border-radius:8px; font-size:11px; background:#eceff3; margin-right:4px; }
+  .tag.warn { background:#fff1d6; color:var(--warn); } .tag.bad { background:#fde2e2; color:var(--red); }
+  canvas { width:100%; height:220px; display:block; }
+  .big { font-size:28px; font-weight:700; }
+  .kv { display:flex; gap:22px; flex-wrap:wrap; margin-bottom:6px; }
+  .kv div span { display:block; color:var(--muted); font-size:12px; }
+  progress { width:100%; height:10px; }
+  #qparams label { min-width:200px; }
+  #dstate { padding:3px 10px; border-radius:12px; font-weight:600; background:var(--red); display:none; }
+  #placeChip { padding:3px 10px; border-radius:12px; background:#4b5560; cursor:pointer; max-width:100%; }
+  #placeChip.ok { background:#2f5d8a; } #placeChip.bad { background:var(--warn); }
+  nav { display:flex; background:#2b333c; position:sticky; top:0; z-index:9; }
+  nav button { flex:1; border:0; border-radius:0; background:none; color:#c9d1d9; padding:12px 6px; font-size:15px;
+               border-bottom:3px solid transparent; }
+  nav button.on { color:#fff; border-bottom-color:#fff; font-weight:600; }
+  .cards { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:10px; }
+  @media (max-width:700px) { .cards { grid-template-columns:minmax(0,1fr); } }
+  .card { border:2px solid var(--line); border-radius:10px; padding:10px 12px; cursor:pointer; background:#fff; text-align:left; }
+  .card.on { border-color:#1565c0; background:#eef4fd; }
+  .card b { display:block; font-size:15px; }
+  .knob { display:grid; grid-template-columns:80px minmax(0,1fr) 170px; gap:10px; align-items:center; margin:10px 0; }
+  .knob b { font-size:12px; letter-spacing:.06em; color:var(--muted); }
+  .knob input[type=range] { width:100%; }
+  .knob input[type=number] { width:70px; }
+  #distBtn { font-size:17px; font-weight:700; padding:12px 28px; border:0; border-radius:8px; background:var(--red); color:#fff; }
+  #distBtn.stop { background:#20262d; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; font-weight:600; background:#eceff3; }
+  .pill.yes { background:#dff3e2; color:var(--ok); } .pill.no { background:#fde2e2; color:var(--red); }
+  .two { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:10px; }
+  @media (max-width:700px) { .two { grid-template-columns:minmax(0,1fr); } }
+  .side { border:1px solid var(--line); border-radius:8px; padding:8px 10px; }
+  .side input { width:100%; margin:2px 0 6px; }
+  section { overflow-x:auto; } #firstTable td, #logTable td { overflow-wrap:anywhere; }
+  .side label { display:block; } #firstTable button { white-space:nowrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chaos Box <span id="ver" class="muted"></span></h1>
+  <span id="state">…</span>
+  <span id="dstate">DISTURBING</span>
+  <span id="placeChip" title="Where the box is connected. Click to change.">…</span>
+  <span id="now"></span>
+  <button id="stopBtn" title="Stops sending at once (Esc also works on this page)">STOP</button>
+</header>
+
+<nav id="tabs">
+  <button data-go="trafik" class="on">Trafik</button>
+  <button data-go="scenarier">Scenarier</button>
+  <button data-go="halsa">Hälsa</button>
+  <button data-go="logg">Logg</button>
+</nav>
+
+<main>
+  <section class="wide" id="dist" data-tab="trafik">
+    <h2>Disturbance on the link</h2>
+    <div id="distNoBox" class="muted" style="display:none">This server runs without the inline bridge, so only net load is available.</div>
+    <div id="distBody">
+      <div class="cards" id="faultCards">
+        <button class="card on" data-fault="drop"><b>Deleted frames</b><span class="muted">A share of the frames is deleted at random, as on a bad cable.</span></button>
+        <button class="card" data-fault="break"><b>Silent break</b><span class="muted">Everything is deleted for a short time. The link stays up.</span></button>
+        <button class="card" data-fault="jitter"><b>Jitter</b><span class="muted">Frames are held back a random time.</span></button>
+      </div>
+      <div class="knob"><b>NIVÅ</b><input type="range" id="dLevelR"><span><input type="number" id="dLevel" step="any"> <span id="dUnit"></span></span></div>
+      <div class="knob" id="dEveryRow"><b>HUR OFTA</b><input type="range" id="dEveryR" min="0" max="60" step="0.5"><span><input type="number" id="dEvery" step="any" min="0"> s <span class="muted">(0 = once)</span></span></div>
+      <div class="knob"><b>TID</b><input type="range" id="dTimeR" min="5" max="900" step="5"><span><input type="number" id="dTime" min="1" max="900"> s</span></div>
+      <div class="row">
+        <label>Direction <select id="dDir"><option value="both">both directions</option><option value="to_devices">towards the devices</option><option value="to_plc">towards the PLC</option></select></label>
+        <button id="distBtn">START</button>
+        <span id="distNow"></span>
+      </div>
+      <div id="distMsg" class="msg"></div>
+    </div>
+  </section>
+
+  <section class="wide" id="live" data-tab="trafik scenarier">
+    <h2>Net load, live</h2>
+    <div class="kv">
+      <div><span>Total load now</span><b class="big" id="lvPct">–</b></div>
+      <div><span>Frames/s per module</span><b id="lvFps">–</b></div>
+      <div><span>Step</span><b id="lvStep">–</b></div>
+      <div><span>Load adapter</span><b id="lvAdapter">–</b></div>
+      <div><span>Cap</span><b id="lvCap">–</b></div>
+    </div>
+    <progress id="lvProg" max="1" value="0"></progress>
+    <canvas id="chart" width="1200" height="220"></canvas>
+    <div class="muted" id="chartNote">% of the reference link (100 Mbit/s), last 2 minutes. Dashed line = cap.</div>
+    <table id="stepTable" style="margin-top:8px"></table>
+    <div id="lastRun" class="msg"></div>
+  </section>
+
+  <section id="scen" class="wide" data-tab="scenarier">
+    <h2>Scenarios</h2>
+    <table id="scenTable"></table>
+    <div id="scenEdit" style="display:none; margin-top:10px">
+      <div class="row"><b id="scenName"></b><span class="muted">(you can edit before running; the file is not changed)</span></div>
+      <textarea id="scenText" spellcheck="false"></textarea>
+    </div>
+  </section>
+
+  <section id="quick" class="wide" data-tab="trafik">
+    <h2>Net load by hand</h2>
+    <div class="row">
+      <label>Module <select id="qModule"></select></label>
+      <label>Rate <input type="number" id="qRate" value="1" step="any" min="0" style="width:90px"></label>
+      <select id="qRateKind"><option value="rate_pct">% of 100 Mbit</option><option value="rate_fps">frames/s</option><option value="rate_mbit">Mbit/s</option></select>
+      <label>Time <input type="number" id="qHold" value="30" min="1" style="width:70px"> s</label>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="qPeak"> Peaks:</label>
+      <label><input type="number" id="qBurst" value="5" min="0.1" step="any" style="width:70px"> ms</label>
+      <label>every <input type="number" id="qEvery" value="1" min="0.01" step="any" style="width:70px"> s</label>
+    </div>
+    <div id="qparams" class="row"></div>
+    <div class="muted" id="qRules"></div>
+  </section>
+
+  <section class="wide" id="runbox" data-tab="trafik scenarier">
+    <h2>Start net load</h2>
+    <div class="row">
+      <span>Run: <b id="runWhat">pick a scenario or use the quick test</b></span>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="allowHigh"> --allow-high (caps to the ceilings)</label>
+      <label><input type="checkbox" id="allowDis"> --allow-disruptive (peaks above cap, random ARP, duplicate IP)</label>
+      <label>Watchdog IP <input type="text" id="watchdog" placeholder="e.g. PLC 192.168.1.3" style="width:150px"></label>
+    </div>
+    <div class="row">
+      <button id="valBtn">Check</button>
+      <label>Type the network name <input type="text" id="netName" style="width:120px" autocomplete="off"></label>
+      <button id="runBtn" class="go">Start</button>
+    </div>
+    <div id="plan" class="msg"></div>
+  </section>
+
+  <section class="wide" id="health" data-tab="halsa">
+    <h2>The box</h2>
+    <div id="healthBody" class="muted">…</div>
+  </section>
+
+  <section class="wide" id="place" data-tab="halsa">
+    <h2>Where the box is connected</h2>
+    <div id="placeNow" class="msg"></div>
+    <div class="two" style="margin-top:8px">
+      <div class="side"><b>Port A, towards the PLC</b><div id="heardA" class="muted"></div>
+        <label>IP address<input type="text" id="mAip" placeholder="192.168.1.5"></label>
+        <label>PROFINET name<input type="text" id="mAname"></label>
+        <label>Port of the neighbour<input type="text" id="mAport" placeholder="port-002"></label></div>
+      <div class="side"><b>Port B, towards the devices</b><div id="heardB" class="muted"></div>
+        <label>IP address<input type="text" id="mBip" placeholder="192.168.1.10"></label>
+        <label>PROFINET name<input type="text" id="mBname"></label>
+        <label>Port of the neighbour<input type="text" id="mBport" placeholder="port-001"></label></div>
+    </div>
+    <div class="row">
+      <label>INspektor TAP <select id="mTap"><option value="unknown">not said</option><option value="after_box">after the box, towards the devices</option><option value="before_box">before the box, towards the PLC</option><option value="none">not in this link</option></select></label>
+    </div>
+    <div class="row">
+      <button id="placeHeard" class="go">Confirm what the box hears</button>
+      <button id="placeManual">Save what I typed</button>
+      <button id="placeClear">Clear</button>
+    </div>
+    <div id="placeMsg" class="msg"></div>
+  </section>
+
+  <section class="wide" id="first" data-tab="halsa">
+    <h2>First-day tests</h2>
+    <div class="muted" id="firstLoop"></div>
+    <div class="row"><label><input type="checkbox" id="benchOk"> The box is on the bench loop and not in a PROFINET network</label></div>
+    <table id="firstTable"></table>
+    <div id="firstMsg" class="msg"></div>
+  </section>
+
+  <section class="wide" id="logs" data-tab="logg">
+    <h2>Logs <button id="logRefresh" style="float:right">Refresh</button></h2>
+    <div class="muted">Step log (.jsonl) and facit (.facit.json) per run. Send both together with the felsökningslogg from the same time.</div>
+    <table id="logTable"></table>
+  </section>
+</main>
+
+<script>
+"use strict";
+const qs = new URLSearchParams(location.search);
+if (qs.get("token")) sessionStorage.setItem("pnlast-token", qs.get("token"));
+const TOKEN = sessionStorage.getItem("pnlast-token") || "";
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+async function api(path, body) {
+  const opt = { headers: { "X-PNLast-Token": TOKEN } };
+  if (body !== undefined) { opt.method = "POST"; opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+  const r = await fetch(path, opt);
+  const j = await r.json().catch(() => ({ error: "bad reply " + r.status }));
+  if (!r.ok && !("ok" in j)) j.ok = false;
+  j._status = r.status;
+  return j;
+}
+
+// ---------------------------------------------------------------- state
+let modules = {}, selected = null, mode = "none", status = null, rates = [];
+
+// ---------------------------------------------------------------- stop: always available
+async function stopNow() {
+  const r = await fetch("/api/stop", { method: "POST" }).then(r => r.json()).catch(() => null);
+  $("now").textContent = r ? (r.stopped ? "Stop sent." : "Nothing was running.") : "Stop failed: no answer from the box!";
+  poll(); loadBox();
+}
+$("stopBtn").onclick = stopNow;
+document.addEventListener("keydown", e => { if (e.key === "Escape") stopNow(); });
+
+// ---------------------------------------------------------------- scenarios
+async function loadScenarios() {
+  const j = await api("/api/scenarios");
+  if (j._status === 401) { $("scenTable").innerHTML = `<tr><td class="err">${esc(j.error)}</td></tr>`; return; }
+  modules = j.modules || {};
+  const rows = (j.scenarios || []).map(s => {
+    const tags = s.error ? `<span class="tag bad">error</span>` :
+      (s.ok ? `<span class="tag">OK</span>` : "") +
+      (!s.ok && s.ok_with_high ? `<span class="tag warn">OK with --allow-high</span>` : "") +
+      (!s.ok && s.ok_with_disruptive ? `<span class="tag warn">OK with --allow-disruptive</span>` : "") +
+      (!s.ok && !s.ok_with_high && !s.ok_with_disruptive && s.ok_with_both ? `<span class="tag warn">needs both flags</span>` : "") +
+      (!s.ok_with_both ? `<span class="tag bad">breaks limits</span>` : "");
+    return `<tr class="click" data-name="${esc(s.name)}"><td>${esc(s.title || s.name)}<div class="muted">${esc(s.name)}</div></td>
+      <td>${s.steps ?? ""}</td><td>${s.duration_s != null ? Math.round(s.duration_s / 60 * 10) / 10 + " min" : ""}</td><td>${tags}${s.error ? `<div class="err">${esc(s.error)}</div>` : ""}</td></tr>`;
+  });
+  $("scenTable").innerHTML = `<tr><th>Scenario</th><th>Steps</th><th>Time</th><th></th></tr>` + rows.join("");
+  for (const tr of $("scenTable").querySelectorAll("tr.click")) tr.onclick = () => pickScenario(tr.dataset.name, tr);
+  const sel = $("qModule");
+  sel.innerHTML = Object.keys(modules).map(m => `<option>${m}</option>`).join("");
+  sel.onchange = quickParams; quickParams();
+}
+
+async function pickScenario(name, tr) {
+  for (const r of $("scenTable").querySelectorAll("tr")) r.classList.remove("sel");
+  tr.classList.add("sel");
+  const j = await api("/api/scenarios/" + encodeURIComponent(name));
+  selected = name; mode = "scenario";
+  $("scenEdit").style.display = ""; $("scenName").textContent = name; $("scenText").value = j.text || "";
+  $("runWhat").textContent = "scenario " + name;
+  validate();
+}
+
+// ---------------------------------------------------------------- quick test
+const DEFAULTS = { dst_mac: "28:63:36:e9:6f:dd", dst_ip: "192.168.1.10", src_ip: "192.168.1.250",
+  frame_size: "1514", names: "unresolved", name_count: "10", target_ip: "192.168.1.254", group: "239.255.80.1" };
+function quickParams() {
+  const m = $("qModule").value, info = modules[m] || { params: [] };
+  $("qparams").innerHTML = info.params.map(p =>
+    p === "random_source" ? `<label><input type="checkbox" data-p="${p}"> ${p}</label>` :
+    `<label>${p} <input type="text" data-p="${p}" value="${esc(DEFAULTS[p] ?? "")}" style="width:150px"></label>`).join("");
+  $("qRules").textContent = "Exercises: " + (info.rules || []).join(", ") + (info.disruptive ? "  (disruptive)" : "");
+  for (const el of document.querySelectorAll("#quick input, #quick select")) {
+    el.oninput = el.onchange = () => { mode = "quick"; $("runWhat").textContent = "quick test " + $("qModule").value; validate(); };
+  }
+  $("qModule").onchange = () => { quickParams(); mode = "quick"; $("runWhat").textContent = "quick test " + $("qModule").value; validate(); };
+}
+function quickBody() {
+  const q = { module: $("qModule").value, hold_s: Number($("qHold").value) };
+  q[$("qRateKind").value] = Number($("qRate").value);
+  if ($("qPeak").checked) q.peak = { burst_ms: Number($("qBurst").value), every_s: Number($("qEvery").value) };
+  for (const el of document.querySelectorAll("#qparams [data-p]")) {
+    const p = el.dataset.p;
+    if (el.type === "checkbox") { if (el.checked) q[p] = true; continue; }
+    const v = el.value.trim(); if (!v) continue;
+    if (["frame_size", "name_count", "response_delay", "dst_port", "src_port"].includes(p)) q[p] = Number(v);
+    else if (p === "names" && v.includes(",")) q[p] = v.split(",").map(s => s.trim());
+    else if (p === "target_ips") q[p] = v.split(",").map(s => s.trim());
+    else q[p] = v;
+  }
+  return { quick: q };
+}
+
+// ---------------------------------------------------------------- validate / run
+function runBody() {
+  const b = mode === "quick" ? quickBody() : { text: $("scenText").value };
+  b.allow_high = $("allowHigh").checked; b.allow_disruptive = $("allowDis").checked;
+  return b;
+}
+let lastPlan = null;
+async function validate() {
+  if (mode === "none") return;
+  const j = await api("/api/validate", runBody());
+  lastPlan = j;
+  $("plan").innerHTML = (j.plan || []).map(esc).join("\n") + "\n" +
+    (j.ok ? `<span class="okc">OK: within the safety limits. Network name: ${esc(j.network)}</span>`
+          : `<span class="err">Will not run:\n- ${(j.errors || []).map(esc).join("\n- ")}</span>`);
+  $("netName").placeholder = j.network || "";
+}
+$("valBtn").onclick = validate;
+$("allowHigh").onchange = $("allowDis").onchange = validate;
+$("scenText").oninput = () => { if (mode === "scenario") validate(); };
+
+$("runBtn").onclick = async () => {
+  if (mode === "none") { $("plan").innerHTML = `<span class="err">Pick a scenario or set up a quick test first.</span>`; return; }
+  const b = runBody(); b.network = $("netName").value.trim();
+  if ($("watchdog").value.trim()) b.watchdog = $("watchdog").value.trim();
+  const j = await api("/api/run", b);
+  if (!j.ok) { $("plan").innerHTML += `\n<span class="err">${esc(j.error || "could not start")}</span>`; return; }
+  $("netName").value = ""; rates = []; poll();
+};
+
+// ---------------------------------------------------------------- live
+function fmtS(s) { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
+const COLORS = ["#1565c0", "#ef6c00", "#2e7d32", "#6a1b9a", "#00838f", "#ad1457"];
+function drawChart(cap) {
+  const c = $("chart"), ctx = c.getContext("2d");
+  const W = c.width = c.clientWidth * devicePixelRatio, H = c.height = 220 * devicePixelRatio;
+  ctx.clearRect(0, 0, W, H); ctx.font = `${11 * devicePixelRatio}px system-ui`;
+  const pad = 36 * devicePixelRatio, data = rates.slice(-120);
+  const maxY = Math.max(cap * 1.2, 5, ...data.map(r => r.total_pct * 1.1));
+  const y = v => H - pad / 2 - (v / maxY) * (H - pad), x = i => pad + i / 119 * (W - pad - 8);
+  ctx.strokeStyle = "#e3e6ea"; ctx.fillStyle = "#66707a"; ctx.lineWidth = 1;
+  for (let k = 0; k <= 4; k++) { const v = maxY * k / 4; ctx.beginPath(); ctx.moveTo(pad, y(v)); ctx.lineTo(W, y(v)); ctx.stroke(); ctx.fillText(v.toFixed(v < 10 ? 1 : 0) + " %", 2, y(v) + 4); }
+  ctx.setLineDash([6, 4]); ctx.strokeStyle = "#c62828"; ctx.beginPath(); ctx.moveTo(pad, y(cap)); ctx.lineTo(W, y(cap)); ctx.stroke(); ctx.setLineDash([]);
+  const mods = [...new Set(data.flatMap(r => Object.keys(r.modules)))];
+  const legend = [];
+  mods.forEach((m, mi) => {
+    ctx.strokeStyle = COLORS[mi % COLORS.length]; ctx.lineWidth = 2 * devicePixelRatio; ctx.beginPath();
+    data.forEach((r, i) => { const v = r.modules[m] || 0; i ? ctx.lineTo(x(i), y(v)) : ctx.moveTo(x(i), y(v)); });
+    ctx.stroke(); legend.push(`<span style="color:${COLORS[mi % COLORS.length]}">■</span> ${m}`);
+  });
+  $("chartNote").innerHTML = (legend.join(" &nbsp; ") || "No traffic yet.") + ` &nbsp; <span class="muted">% of the reference link, last 2 minutes. Dashed red = cap ${cap} %.</span>`;
+}
+
+let since = 0, beat = 0;
+async function poll() {
+  const j = await api("/api/status?since=" + since).catch(() => null);
+  if (!j || j._status === 401) { $("state").textContent = j ? "NO ACCESS" : "NO CONTACT"; $("state").className = "stopping"; return; }
+  status = j;
+  if (j.rate_count < since) { rates = []; }
+  if (since === 0) rates = j.rates; else rates = rates.concat(j.rates);
+  rates = rates.slice(-600); since = j.rate_count;
+  $("ver").textContent = j.version + (j.simulate ? " · SIMULATE (nothing is sent)" : "");
+  $("state").textContent = j.state.toUpperCase(); $("state").className = j.state;
+  const a = j.adapter;
+  $("lvAdapter").textContent = a ? `${a.name} ${a.mac}${a.ipv4.length ? " (has IPv4!)" : ""}` : (j.simulate ? "none (simulate)" : "–");
+  const capNow = (j.current && j.current.allow_high) ? 100 : j.limits.max_pct;
+  $("lvCap").textContent = capNow + " % · dead-man " + j.deadman_s + " s";
+  const cur = j.current, last = rates[rates.length - 1];
+  if (j.state !== "idle" && cur && cur.title) {
+    const el = j.now - cur.started;
+    $("now").textContent = `${cur.title} · ${fmtS(el)} / ${fmtS(cur.planned_s)}`;
+    $("lvProg").max = cur.planned_s; $("lvProg").value = Math.min(el, cur.planned_s);
+    const st = cur.steps.find(s => s.index === cur.step);
+    $("lvStep").textContent = st ? `${st.index}/${cur.steps.length} ${st.name} (${fmtS(j.now - cur.step_started)} / ${fmtS(st.hold_s)})` : "–";
+    $("stepTable").innerHTML = `<tr><th>#</th><th>Step</th><th>Time</th><th>Planned load</th><th>Modules</th></tr>` +
+      cur.steps.map(s => `<tr class="${s.index === cur.step ? "cur" : s.index < cur.step ? "done" : ""}"><td>${s.index}</td><td>${esc(s.name)}</td><td>${fmtS(s.hold_s)}</td><td>${s.pct} %</td><td>${esc([s.disturb, ...s.modules].filter(Boolean).join(", ") || "pause")}</td></tr>`).join("");
+    $("lvPct").textContent = last ? last.total_pct.toFixed(2) + " %" : "0 %";
+    $("lvFps").textContent = last ? Object.entries(last.fps).map(([m, v]) => `${m} ${Math.round(v)}`).join(" · ") || "–" : "–";
+  } else {
+    $("now").textContent = "Nothing is being sent.";
+    $("lvProg").value = 0; $("lvStep").textContent = "–"; $("lvPct").textContent = "0 %"; $("lvFps").textContent = "–";
+    $("stepTable").innerHTML = "";
+  }
+  const L = j.last;
+  if (L && L.title) {
+    const ok = L.result === "completed";
+    $("lastRun").innerHTML = `Last run: <b>${esc(L.title)}</b> · <span class="${ok ? "okc" : "err"}">${esc(L.result)}</span>` +
+      (L.reason ? ` (${esc(L.reason)})` : "") + ` · ${L.checks} facit checks · log ${esc(L.base)}`;
+  }
+  drawChart(capNow);
+  showBoxStatus(j.box);
+  if (j.state === "idle" && beat === 1) { beat = 0; loadLogs(); }
+  if (j.state !== "idle") beat = 1;
+}
+
+// heartbeat: while this page is open and something is active, the box keeps going
+setInterval(() => { if (status && (status.state !== "idle" || (status.box && status.box.disturbing))) api("/api/heartbeat", {}); }, 1000);
+setInterval(poll, 1000);
+
+// ---------------------------------------------------------------- logs
+async function loadLogs() {
+  const j = await api("/api/logs");
+  $("logTable").innerHTML = `<tr><th>File</th><th>Size</th><th>Time</th></tr>` + (j.logs || []).map(l =>
+    `<tr><td><a href="/api/logs/${encodeURIComponent(l.name)}?token=${encodeURIComponent(TOKEN)}">${esc(l.name)}</a></td>
+     <td>${(l.bytes / 1024).toFixed(1)} kB</td><td>${new Date(l.mtime * 1000).toLocaleString()}</td></tr>`).join("");
+}
+$("logRefresh").onclick = loadLogs;
+
+// ---------------------------------------------------------------- tabs
+let tab = "trafik";
+function showTab(t) {
+  tab = t;
+  for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("on", b.dataset.go === t);
+  for (const s of document.querySelectorAll("main > section")) s.style.display = s.dataset.tab.split(" ").includes(t) ? "" : "none";
+  if (t === "halsa") loadBox();
+  if (t === "logg") loadLogs();
+  if (status) drawChart(status.limits.max_pct);
+}
+for (const b of document.querySelectorAll("#tabs button")) b.onclick = () => showTab(b.dataset.go);
+$("placeChip").onclick = () => showTab("halsa");
+
+// ---------------------------------------------------------------- disturbance (Trafik)
+const KNOBS = { drop: { unit: "%", min: 0.1, max: 100, step: 0.1, def: 1 },
+                break: { unit: "ms", min: 10, max: 10000, step: 10, def: 200 },
+                jitter: { unit: "µs", min: 50, max: 50000, step: 50, def: 500 } };
+let fault = "drop";
+function link(range, num) { range.oninput = () => { num.value = range.value; }; num.oninput = () => { range.value = num.value; }; }
+link($("dLevelR"), $("dLevel")); link($("dEveryR"), $("dEvery")); link($("dTimeR"), $("dTime"));
+function pickFault(f) {
+  fault = f; const k = KNOBS[f];
+  for (const c of document.querySelectorAll("#faultCards .card")) c.classList.toggle("on", c.dataset.fault === f);
+  for (const el of [$("dLevelR"), $("dLevel")]) { el.min = k.min; el.max = k.max; el.step = k.step; el.value = k.def; }
+  $("dUnit").textContent = k.unit;
+  $("dEveryRow").style.display = f === "break" ? "" : "none";
+}
+for (const c of document.querySelectorAll("#faultCards .card")) c.onclick = () => pickFault(c.dataset.fault);
+pickFault("drop"); $("dEvery").value = $("dEveryR").value = 10; $("dTime").value = $("dTimeR").value = 60;
+
+$("distBtn").onclick = async () => {
+  if (status && status.box && status.box.disturbing) return stopNow();
+  const j = await api("/api/disturb", { fault, level: Number($("dLevel").value), every_s: Number($("dEvery").value),
+                                        time_s: Number($("dTime").value), direction: $("dDir").value });
+  $("distMsg").innerHTML = j.ok ? `<span class="okc">Started: ${esc(j.text)}</span>` : `<span class="err">Not started: ${esc(j.error || "no answer")}</span>`;
+  poll();
+};
+
+function showBoxStatus(b) {
+  $("distNoBox").style.display = b ? "none" : ""; $("distBody").style.display = b ? "" : "none";
+  const chip = $("placeChip");
+  if (!b) { chip.textContent = "no bridge"; chip.className = ""; $("dstate").style.display = "none"; return; }
+  chip.textContent = b.placement_differs.length ? "Box moved? Confirm the placement" :
+    b.placement_stored ? "Box " + b.placement_text : "Where is the box? Click here";
+  chip.className = b.placement_ok ? "ok" : "bad";
+  $("dstate").style.display = b.disturbing ? "inline-block" : "none";
+  $("distBtn").textContent = b.disturbing ? "STOP" : "START"; $("distBtn").className = b.disturbing ? "stop" : "";
+  const d = b.disturbance, L = b.last_disturbance;
+  $("distNow").textContent = b.disturbing && d.text ? `${d.text} · ${fmtS(status.now - d.started)} / ${fmtS(d.time_s)}`
+    : L && L.text ? `Last: ${L.text} · ${L.result}${L.reason ? " (" + L.reason + ")" : ""}` : "";
+}
+
+// ---------------------------------------------------------------- Hälsa
+const yn = v => v === true ? `<span class="pill yes">YES</span>` : v === false ? `<span class="pill no">NO</span>` : `<span class="pill">–</span>`;
+const nb = n => n ? [n.ip, n.name, n.port, n.mac].filter(Boolean).map(esc).join(" · ") : "";
+function detail(d) {
+  if (!d) return "";
+  if (d.error) return "Error: " + d.error;
+  if (d.sent != null) return `${d.received} of ${d.sent} frames came through, ${d.lost} lost (${d.lost_pct} %), longest gap ${d.longest_gap} in a row, ` +
+    `${d.out_of_order} out of order` + (d.delay_avg_us != null ? `, delay ${d.delay_min_us} to ${d.delay_max_us} µs (average ${d.delay_avg_us}, spread ${d.spread_us})` : "");
+  if (d.problems) return d.problems.length ? d.problems.join("; ") : Object.values(d.ports || {}).map(p => `${p.name}: ${p.link ? (p.speed_mbit || "?") + " Mbit/s " + (p.duplex || "") : "no link"}`).join(", ");
+  return Object.entries(d).filter(([, v]) => v !== "").map(([k, v]) => `${k.replace(/_/g, " ")}: ${v === true ? "yes" : v === false ? "no" : v}`).join(", ");
+}
+let box = null;
+async function loadBox() {
+  const j = await api("/api/box");
+  if (j._status !== 200) return;
+  box = j;
+  if (!j.present) { $("healthBody").textContent = "This server runs without the inline bridge (net load only)."; $("place").style.display = $("first").style.display = "none"; return; }
+  const port = (label, p) => `<tr><td>${label}</td><td>${esc(p.name)}</td><td>${yn(p.link)}</td><td>${p.speed_mbit ? p.speed_mbit + " Mbit/s " + esc(p.duplex) : "–"}</td>
+    <td>${p.rx_packets} / ${p.tx_packets}</td><td>${p.rx_errors + p.tx_errors + p.rx_crc_errors}</td></tr>`;
+  $("healthBody").innerHTML = `<div class="kv"><div><span>Bridge up</span>${yn(j.bridge.up)}</div><div><span>LLDP passes</span>${yn(j.bridge.lldp_passes)}</div>
+    <div><span>Bridge without address</span>${yn(!j.bridge.has_address)}</div><div><span>Disturbance function</span>${yn(j.disturb.netem_ok)}</div>
+    <div><span>Version</span><b>${esc(status ? status.version : "")}${j.simulate ? " · simulated box" : ""}</b></div>
+    <div><span>Clock of the box (UTC)</span><b>${status ? new Date(status.now * 1000).toISOString().slice(0, 19).replace("T", " ") : ""}</b></div></div>
+    <table><tr><th></th><th>Port</th><th>Link</th><th>Speed</th><th>Frames in / out</th><th>Errors</th></tr>
+    ${port("A, towards the PLC", j.ports.a)}${port("B, towards the devices", j.ports.b)}</table>
+    <div class="msg ${j.problems.length ? "err" : "okc"}">${j.problems.length ? "Problems:\n- " + j.problems.map(esc).join("\n- ") : "No problems found."}</div>`;
+  const p = j.placement;
+  $("placeNow").innerHTML = p.stored
+    ? `Confirmed: the box sits <b>${esc(p.text)}</b> <span class="muted">(${esc(p.stored.source === "heard" ? "heard by the box" : "typed by hand")}, ${esc(p.stored.confirmed_utc)} UTC)</span>` +
+      (p.differs.length ? `\n<span class="err">The neighbour on port ${p.differs.map(x => x.toUpperCase()).join(" and ")} is now a different one. Nothing can be started until the placement is confirmed again.</span>` : "")
+    : `<span class="err">Not said yet. No disturbance can be started before this is confirmed.</span>`;
+  $("heardA").textContent = p.heard.a ? "The box hears: " + [p.heard.a.ip, p.heard.a.name, p.heard.a.port].filter(Boolean).join(" · ") : "The box hears no neighbour here (yet).";
+  $("heardB").textContent = p.heard.b ? "The box hears: " + [p.heard.b.ip, p.heard.b.name, p.heard.b.port].filter(Boolean).join(" · ") : "The box hears no neighbour here (yet).";
+  $("placeHeard").disabled = !p.proposal;
+  const f = j.first_tests;
+  $("firstLoop").textContent = "Bench loop: " + f.loop + (j.test_ports ? ` Test ports: ${j.test_ports[0]} sends, ${j.test_ports[1]} receives.` : j.simulate ? "" : " No test ports are set up.");
+  $("firstTable").innerHTML = `<tr><th>Test</th><th>Yes when</th><th>Result</th><th></th><th></th></tr>` + f.tests.map(t =>
+    `<tr><td><b>${esc(t.title)}</b></td><td>${esc(t.pass_when)}</td><td>${f.running === t.id ? "running…" : yn(t.ok)}${t.utc ? `<div class="muted">${esc(t.utc)}</div>` : ""}</td>
+     <td class="muted" style="font-size:12px">${esc(detail(t.detail))}</td>
+     <td><button data-test="${t.id}" ${f.running ? "disabled" : ""}>Run</button></td></tr>`).join("") +
+    Object.values(f.not_built).map(t => `<tr class="done"><td>${esc(t)}</td><td colspan="4">not built yet</td></tr>`).join("");
+  for (const b of $("firstTable").querySelectorAll("button[data-test]")) b.onclick = async () => {
+    const r = await api("/api/firsttest", { test: b.dataset.test, bench_confirmed: $("benchOk").checked });
+    $("firstMsg").innerHTML = r.ok ? "" : `<span class="err">${esc(r.error)}</span>`;
+    loadBox();
+  };
+  if (f.running) setTimeout(loadBox, 700);
+}
+async function savePlace(body) {
+  body.tap = $("mTap").value;
+  const r = await api("/api/placement", body);
+  $("placeMsg").innerHTML = r.ok ? `<span class="okc">Saved.</span>` : `<span class="err">${esc(r.error)}</span>`;
+  loadBox(); poll();
+}
+$("placeHeard").onclick = () => savePlace({ source: "heard" });
+$("placeManual").onclick = () => savePlace({ source: "manual",
+  a: { ip: $("mAip").value, name: $("mAname").value, port: $("mAport").value },
+  b: { ip: $("mBip").value, name: $("mBname").value, port: $("mBport").value } });
+$("placeClear").onclick = () => savePlace({ action: "clear" });
+
+showTab("trafik"); loadScenarios(); loadLogs(); poll(); loadBox();
+</script>
+</body>
+</html>

@@ -43,10 +43,10 @@ def build(records: list[dict], scenario_name: str, log_name: str = "<felsoknings
         t_end = datetime.fromisoformat(end["t_local"])
         t_check = max(datetime.fromisoformat(st["t_local"]),
                       t_end - timedelta(seconds=float(st.get("check_before_end_s", 10))))
+        what = [st["disturb_text"]] if st.get("disturb_text") else []
+        what += [m["module"] + " " + str(round(m["pct"], 2)) + " %" for m in st["streams"]]
         k = {"vid": t_check.strftime("%H:%M:%S"),
-             "text": f"PN-Last steg {idx} ({st['name']}): " + ", ".join(
-                 m["module"] + " " + str(round(m["pct"], 2)) + " %" for m in st["streams"]) if st["streams"]
-                 else f"PN-Last steg {idx} ({st['name']}): paus"}
+             "text": f"PN-Last steg {idx} ({st['name']}): " + (", ".join(what) or "paus")}
         if exp:
             k["ska"] = [_expect(e) for e in exp]
         if not_:

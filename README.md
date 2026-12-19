@@ -6,6 +6,38 @@ disturbance box: the same mini PC, scenario format and (from phase 2) web page a
 Design: [Net load tool – design proposal](https://claude.ai/artifact/PMF1zaMRq8EabYGkESjt3S).
 Box setup: [SETUP-VP2420.md](SETUP-VP2420.md).
 
+
+## Chaos Box (from 0.3.0)
+
+PN-Last is the start of the Chaos Box: an inline box that disturbs a PROFINET link on purpose, to test the
+diagnosis rules of Profinet-analys. Besides the net load, `pnlast serve --bridge PORT_A,PORT_B` now gives:
+
+- a transparent bridge on two ports, without address, that lets LLDP through (`pnlast/box.py`)
+- the placement: the box hears the LLDP of both neighbours, proposes "between A and B", stores it after
+  confirmation and refuses to start when the neighbours have changed
+- disturbances on the bridged link: deleted frames (%), silent break (ms, how often) and jitter (µs), per
+  direction, with limits, time limit and dead-man (`pnlast/disturb.py`, Linux `netem`)
+- first-day tests on a bench loop, started with buttons and saved as yes or no (`pnlast/firsttest.py`)
+- the web page in four tabs (Trafik, Scenarier, Hälsa, Logg)
+
+`python -m pnlast serve --simulate --bridge a,b` shows the whole page on any computer, with a simulated box.
+Installation on the Protectli: `sudo sh install.sh`, see SETUP-VP2420.md.
+
+A step in a scenario file can be a disturbance, alone or together with net load, so a whole test runs
+from the tab Scenarier and writes one step log with the placement and one answer key file:
+
+```toml
+[[step]]
+name = "50 ms var 10:e s"
+hold_s = 120
+disturb = { fault = "break", level = 50, every_s = 10, direction = "both" }
+```
+
+Scenarios 07 to 09 are the first three. Their `expect` lines are not set yet.
+
+Not built yet: exactly N deleted frames in a row (kernel filter), disturbances aimed at one device, the link
+to Profinet-analys, error frames, real link down.
+
 ## What it sends
 
 | Module | Frames | Exercises (Profinet-analys rule) |
@@ -21,6 +53,46 @@ Any module can send short peaks: `peak = { burst_ms = 5, every_s = 1 }`. Several
 at once with `streams = [ {...}, {...} ]` in a step.
 
 It never sends DCP Set, factory reset, PROFINET cyclic frames or anything that writes to a device.
+
+## Web page and remote control (phase 2)
+
+```
+sudo python3.11 -m pnlast serve --adapter aa:bb:cc:dd:ee:ff --protect 192.168.1.20
+```
+
+It prints an address with an access token, e.g. `http://pnlast.local:8470/?token=Xy...`. Open it in the
+laptop's browser (over the box's WiFi). The page has:
+
+- **STOP** at the top, always on screen. Esc on the page also stops. Stop never needs the token.
+- **Live**: total load in % of 100 Mbit/s, frames/s per module, the current step and a 2-minute chart
+  with the cap line.
+- **Scenarios**: the files in `scenarios/`, tagged if they need `--allow-high` or `--allow-disruptive`.
+  Click one to see and edit it (the file itself is not changed), then **Check**.
+- **Quick test**: one module, rate, time and optional peaks, without writing a file.
+- **Start**: tick the flags if needed, type the network name, Start.
+- **Logs**: step log and facit of every run, to download.
+
+Dead-man: while a run is active the page sends a heartbeat every second. If the box hears nothing for
+5 s (laptop asleep, WiFi gone, page closed), it stops sending.
+
+`--simulate` runs the page with real timing but sends nothing and needs no adapter (for trying the page,
+or for Josef's design work). Without `--token` a new random token is made at each start; `--no-token`
+only on a closed network.
+
+### REST API
+
+All calls take the header `X-PNLast-Token` (or `?token=`), except `/` and `POST /api/stop`.
+
+| Call | What it does |
+| --- | --- |
+| `GET /api/status?since=N` | state, current run and step, rate records after N, last result |
+| `GET /api/scenarios` | scenario files with limit tags, and the modules with their settings |
+| `GET /api/scenarios/<file>` | the scenario text |
+| `POST /api/validate` | `{"name"}`, `{"text"}` or `{"quick": {...}}` + `allow_high`, `allow_disruptive` -> plan and errors |
+| `POST /api/run` | same body + `"network"` (typed name) and optional `"watchdog"` IP -> starts |
+| `POST /api/heartbeat` | keeps a run alive (send every 1-2 s from scripts) |
+| `POST /api/stop` | stops at once |
+| `GET /api/logs`, `GET /api/logs/<file>` | list and download step logs and facit files |
 
 ## Rates
 
@@ -101,6 +173,8 @@ Python 3.10+ (3.10 needs `pip install tomli`). No other dependencies.
 ```
 python3 -m unittest discover -s tests -t .           # unit + dry-run (+ veth tests when root)
 sudo python3 -m unittest tests.test_veth -v          # real sending through a veth pair
+node tests/ui_test.js                                # the web page in Chromium (Playwright)
 ```
 
-GitHub Actions runs them on Ubuntu 22.04 (Python 3.10 and 3.12, veth as root) and Windows.
+GitHub Actions runs them on Ubuntu 22.04 (Python 3.10 and 3.12, veth as root), on Windows, and the
+web page in Chromium.

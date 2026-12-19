@@ -151,6 +151,84 @@ def cmd_run(args) -> int:
     return 0 if result == "completed" else 3
 
 
+def cmd_serve(args) -> int:
+    import secrets as _secrets
+    import socket as _socket
+
+    from .server import Controller, make_server
+    adapter = None
+    if not args.simulate:
+        if not args.adapter and not args.bridge:
+            print("Give the load adapter with --adapter (or --bridge for the inline part, or --simulate).",
+                  file=sys.stderr)
+            return 2
+    if not args.simulate and args.adapter:
+        try:
+            by_name = [a for a in A.list_adapters() if a.name == args.adapter]
+            adapter = by_name[0] if by_name else A.find_adapter(args.adapter)
+        except (LookupError, ValueError) as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        errs, warns = A.check_adapter(adapter, list(args.protect or []), args.allow_ipv4)
+        for w in warns:
+            print("Warning: " + w)
+        if errs and args.bridge:
+            # on the box the web page must come up also when the load port has no cable yet;
+            # the same check is made again every time a load scenario is started
+            print("Warning, net load cannot start yet:\n  - " + "\n  - ".join(errs))
+        elif errs:
+            print("ADAPTER CHECK FAILED:\n  - " + "\n  - ".join(errs), file=sys.stderr)
+            return 2
+        if args.host not in ("0.0.0.0", "::") and args.host in adapter.ipv4:
+            print("Refusing to serve on the load adapter's own address.", file=sys.stderr)
+            return 2
+    token = None if args.no_token else (args.token or _secrets.token_urlsafe(9))
+    box = None
+    if args.bridge:
+        from .box import Box, BoxError
+        ports = [x.strip() for x in args.bridge.split(",")]
+        test = tuple(x.strip() for x in args.test_ports.split(",")) if args.test_ports else None
+        if len(ports) != 2 or (test and len(test) != 2):
+            print("--bridge and --test-ports each take two port names: PORT_A,PORT_B", file=sys.stderr)
+            return 2
+        if adapter and adapter.name in ports:
+            print("The load adapter cannot be one of the bridge ports.", file=sys.stderr)
+            return 2
+        box = Box(ports[0], ports[1], args.state_dir, test, simulate=args.simulate)
+        try:
+            box.bridge_up()
+        except (BoxError, OSError) as e:
+            print(f"BRIDGE FAILED: {e}", file=sys.stderr)
+            return 2
+        box.start_listening()
+    ctl = Controller(adapter, args.scenarios, args.log_dir, list(args.protect or []), args.simulate,
+                     args.allow_ipv4, args.ntp, box=box)
+    srv = make_server(ctl, args.host, args.port, token)
+    host = _socket.gethostname()
+    print(f"PN-Last {VERSION} web page:  http://{host}.local:{args.port}/" + (f"?token={token}" if token else ""))
+    print(f"                  or:        http://<this computer's WiFi address>:{args.port}/"
+          + (f"?token={token}" if token else ""))
+    print("Load adapter: " + (f"{adapter.name} ({adapter.mac})" if adapter else "none, --simulate (nothing is sent)"))
+    if box:
+        print(f"Bridge: {box.port_a} (towards the PLC) and {box.port_b} (towards the devices)"
+              + (", simulated" if box.simulate else ""))
+    print("Ctrl+C stops the server (and any running scenario).", flush=True)
+    try:
+        srv.serve_forever(poll_interval=0.2)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        ctl.stop_all("server shut down")
+        if ctl.thread:
+            ctl.thread.join(5)
+        if ctl.dist:     # the bridge itself stays up, so traffic keeps passing when the program is not running
+            ctl.dist.join(5)
+            ctl.dist.clear_all()
+            box.close()
+        srv.server_close()
+    return 0
+
+
 def cmd_stop(args) -> int:
     print("Stop requested: " + guards.request_stop())
     return 0
@@ -180,6 +258,25 @@ def main(argv=None) -> int:
             s.add_argument("--log-dir", default="pnlast-logs")
             s.add_argument("--no-keys", action="store_true", help="don't read the keyboard (scripts)")
     sub.add_parser("stop", help="stop a running scenario").set_defaults(fn=cmd_stop)
+    s = sub.add_parser("serve", help="web page and REST API for remote control")
+    s.add_argument("--adapter", help="load adapter MAC")
+    s.add_argument("--simulate", action="store_true", help="real timing, but send nothing (no adapter needed)")
+    s.add_argument("--host", default="0.0.0.0", help="address to listen on (default all; the load port has none)")
+    s.add_argument("--port", type=int, default=8470)
+    s.add_argument("--token", help="access token (default: a new random one, printed in the address)")
+    s.add_argument("--no-token", action="store_true", help="no token (only on a closed network)")
+    s.add_argument("--protect", action="append", metavar="IP")
+    s.add_argument("--allow-ipv4", action="store_true")
+    s.add_argument("--ntp", metavar="HOST")
+    s.add_argument("--scenarios", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                                       "scenarios"))
+    s.add_argument("--log-dir", default="pnlast-logs")
+    s.add_argument("--bridge", metavar="PORT_A,PORT_B",
+                   help="inline bridge: port towards the PLC, port towards the devices (e.g. enp1s0,enp2s0)")
+    s.add_argument("--test-ports", metavar="SEND,RECV",
+                   help="two spare ports for the bench loop of the first-day tests (e.g. enp3s0,enp4s0)")
+    s.add_argument("--state-dir", default="chaosbox-state", help="where the placement and test results are kept")
+    s.set_defaults(fn=cmd_serve)
     args = p.parse_args(argv)
     return args.fn(args)
 

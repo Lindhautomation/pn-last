@@ -10,6 +10,8 @@ from pathlib import Path
 
 from . import frames as F
 from .modules import KNOWN_PARAMS, ScenarioError, Source, make_source
+from . import faults
+from .box import BoxError
 
 FCS = 4  # bytes; Mbit/s and % count the frame including FCS, like switch octet counters
 
@@ -73,10 +75,11 @@ class Step:
     expect: list[dict] = field(default_factory=list)
     expect_not: list = field(default_factory=list)
     check_before_end_s: float = 10.0
+    disturb: dict | None = None      # a disturbance on the bridged link during the step (Chaos Box)
 
     @property
     def is_pause(self) -> bool:
-        return not self.streams
+        return not self.streams and not self.disturb
 
 
 @dataclass
@@ -97,7 +100,7 @@ class Scenario:
 
 
 RATE_KEYS = ("rate_fps", "rate_mbit", "rate_pct")
-STEP_KEYS = {"name", "module", "hold_s", "streams", "expect", "expect_not", "check_before_end_s"}
+STEP_KEYS = {"name", "module", "hold_s", "streams", "expect", "expect_not", "check_before_end_s", "disturb"}
 STREAM_KEYS = set(RATE_KEYS) | {"module", "peak"}
 
 
@@ -158,9 +161,18 @@ def parse(data: dict, src_mac: bytes = F.DEFAULT_SRC_MAC, path: str = "") -> Sce
         defs = s.get("streams") or ([s] if s.get("module") not in (None, "pause") else [])
         streams = [_stream(d, src_mac, ref, seed=i * 100 + j) for j, d in enumerate(defs)]
         expect_not = s.get("expect_not", [])
-        steps.append(Step(i, s.get("name") or (s.get("module") or "pause"), hold, streams,
-                          list(s.get("expect", [])), list(expect_not),
-                          float(s.get("check_before_end_s", 10))))
+        disturb = None
+        if "disturb" in s:
+            if not isinstance(s["disturb"], dict) or set(s["disturb"]) - {"fault", "level", "every_s", "direction"}:
+                raise ScenarioError(f"step {i}: disturb takes fault, level, every_s and direction, "
+                                    'e.g. disturb = { fault = "break", level = 200, every_s = 10 }')
+            try:
+                disturb = faults.check_request({**s["disturb"], "time_s": hold})
+            except BoxError as e:
+                raise ScenarioError(f"step {i}: disturbance: {e}")
+        steps.append(Step(i, s.get("name") or (s.get("module") or (disturb["fault"] if disturb else "pause")),
+                          hold, streams, list(s.get("expect", [])), list(expect_not),
+                          float(s.get("check_before_end_s", 10)), disturb))
     return Scenario(str(data["name"]), str(data["network"]).strip(), data.get("adapter"), ref, steps, path)
 
 
@@ -182,7 +194,7 @@ def check_limits(sc: Scenario, limits: Limits = DEFAULT_LIMITS, allow_high: bool
         tag = f"step {st.index} ({st.name})"
         if st.is_pause:
             continue
-        if st.hold_s > lim.step_s:
+        if st.streams and st.hold_s > lim.step_s:
             errs.append(f"{tag}: {st.hold_s:.0f} s, limit {lim.step_s:.0f} s per step"
                         + ("" if allow_high else " (--allow-high raises it)"))
         avg_pct = sum(sc.pct(s.mbit(s.avg_fps)) for s in st.streams)
@@ -216,7 +228,7 @@ def describe(sc: Scenario) -> list[str]:
         if st.is_pause:
             lines.append(f"  {st.index:>2}. {st.name}: pause {st.hold_s:.0f} s")
             continue
-        parts = []
+        parts = [faults.describe(st.disturb).rsplit(", for ", 1)[0]] if st.disturb else []
         for s in st.streams:
             p = f"{s.source.module} {s.fps:.1f} frames/s, {s.frame_len + FCS} B, {s.mbit():.2f} Mbit/s ({sc.pct(s.mbit()):.2f} %)"
             if s.burst_ms:

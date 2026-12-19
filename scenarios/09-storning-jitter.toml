@@ -1,0 +1,32 @@
+# Chaos Box scenario 9: jitter. Frames towards the devices are held back a random time.
+# Run it from the web page of the box (tab Scenarier), with the placement confirmed. Needs no flags.
+# The value is the largest added delay. What the INspektor shows as jitter in % depends on the
+# cycle time of each device, so the levels here are a first guess for a rig with 1 to 4 ms cycles.
+# Answer key: NOT set yet (see scenario 7).
+name = "Storning: jitter, steg"
+network = "rigg"
+
+[[step]]
+name = "fore (ostord)"
+module = "pause"
+hold_s = 60
+
+[[step]]
+name = "200 us"
+hold_s = 180
+disturb = { fault = "jitter", level = 200, direction = "to_devices" }
+
+[[step]]
+name = "1000 us"
+hold_s = 180
+disturb = { fault = "jitter", level = 1000, direction = "to_devices" }
+
+[[step]]
+name = "3000 us"
+hold_s = 180
+disturb = { fault = "jitter", level = 3000, direction = "to_devices" }
+
+[[step]]
+name = "efter"
+module = "pause"
+hold_s = 120

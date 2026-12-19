@@ -4,6 +4,44 @@ The box Mattias ordered (10 Dec 2026): Protectli VP2420e, Intel Celeron J6412, f
 2.5G ports, 8 GB DDR4, 128 GB SATA M.2 SSD, Ubuntu Server 22.04 preinstalled, M.2 WiFi kit, AMI BIOS.
 Hardware facts: [Protectli VP2400 hardware overview](https://kb.protectli.com/kb/vp2400-series-hardware-overview/).
 
+
+## Chaos Box: the short way (from version 0.3.0)
+
+From 0.3.0 the box is installed with one prepared script, and everything after that is done from the web
+page. The numbered sections further down are the older, manual way for the load tool alone and are kept
+for reference.
+
+1. Connect screen and keyboard, log in, and connect the WiFi (the control link). The four wired ports
+   stay without address; if the factory network settings (`/etc/netplan/`) give them one, the tab Hälsa
+   says so.
+2. Get the program onto the box (section 4 below: deploy key and `git clone`).
+3. Run the script once:
+
+   ```
+   cd ~/pn-last
+   sudo sh install.sh
+   ```
+
+   It installs what is needed, starts the web page as a service that comes up with the computer, and
+   prints the address of the web page. The script has not been run on the real computer yet (written
+   before it arrived), so read its messages.
+4. Open the address on the laptop or the phone. Tab **Hälsa** shows the bridge and the ports.
+5. Bench loop, nothing else connected: one patch cable from port 3 to port 1, one from port 2 to port 4.
+   Tick "The box is on the bench loop" and press **Run** on each first-day test. Each result is a yes
+   or a no and is saved on the box.
+6. In the rig: port 1 towards the PLC, port 2 towards the devices. Under Hälsa, **Confirm what the box
+   hears** stores where the box sits. Nothing can be started before that, and the box refuses if it has
+   been moved since.
+7. Tab **Trafik**: pick the fault, set NIVÅ, HUR OFTA and TID, press START. The red STOP ends everything.
+
+Ports and what they do (`/etc/chaosbox.conf`): port 1 and 2 are the bridge, port 3 is net load and the
+sender of the bench loop, port 4 the receiver of the bench loop.
+
+Safety built in: the bridge has no address and the box never sends into the bridged link; a disturbance
+ends by itself after its time (at most 15 minutes), on STOP, when the page that started it is closed or
+loses contact for 5 s, and when the program stops or restarts. The bridge itself stays up when the
+program is not running. If the computer loses power the link is broken: there is no bypass relay.
+
 ## How it is cabled
 
 ```
@@ -114,7 +152,32 @@ sudo ethtool enp1s0                                      # Speed: 100Mb/s or 100
 The veth test prints the small-frame rate the box reaches. 100 Mbit line rate is 148,800 frames/s
 with 64-byte frames.
 
-## 6. First rig test
+## 6. Start the web page automatically (optional)
+
+So the box is ready as soon as it is powered on, run `pnlast serve` as a service. Replace `<user>`, the
+MAC, and pick your own token (it is part of the address you bookmark on the laptop). Create
+`/etc/systemd/system/pnlast.service` with `sudo nano`:
+
+```ini
+[Unit]
+Description=PN-Last web page
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/home/<user>/pn-last
+ExecStart=/usr/bin/python3.11 -m pnlast serve --adapter aa:bb:cc:dd:ee:ff --protect 192.168.1.20 --token CHOOSE-A-TOKEN --log-dir /home/<user>/pn-last/pnlast-logs
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Then `sudo systemctl daemon-reload && sudo systemctl enable --now pnlast`, and bookmark
+`http://pnlast.local:8470/?token=CHOOSE-A-TOKEN` on the laptop. `systemctl status pnlast` shows whether
+it runs, `journalctl -u pnlast` its output. Nothing is sent until you press Start on the page.
+
+## 7. First rig test
 
 Before: Profinet-analys running on the laptop as usual, with the felsökningslogg (debug) on.
 
@@ -127,7 +190,9 @@ Before: Profinet-analys running on the laptop as usual, with the felsökningslog
    python3.11 -m pnlast run scenarios/02-dcp-olosta-namn.toml --dry-run /tmp/dcp.pcap
    ```
 
-4. Real run. Replace the MAC with the one from step 5; `--protect` is the INspektor's IP:
+4. Real run from the web page (step 6, or start `sudo python3.11 -m pnlast serve --adapter ...
+   --protect 192.168.1.20` by hand): pick the scenario, type `rigg`, Start. STOP is always at the top.
+   Or from the command line; replace the MAC with the one from step 5, `--protect` is the INspektor's IP:
 
    ```
    sudo python3.11 -m pnlast run scenarios/02-dcp-olosta-namn.toml \
@@ -144,8 +209,8 @@ Before: Profinet-analys running on the laptop as usual, with the felsökningslog
    4. `05-multicast.toml` (5, 25 %)
    5. `03-broadcast-arp.toml` (needs `--allow-high`: 1500 ARP/s is above the 1000/s cap)
    6. `06-korta-lasttoppar.toml` (needs `--allow-disruptive`: 5 ms peaks at 60 %)
-6. After each run, copy two files to the laptop: the step log and the facit from `~/pn-last/pnlast-logs/`
-   (`scp <user>@pnlast.local:pn-last/pnlast-logs/* .`), together with the felsökningslogg from the same
+6. After each run, download the step log and the facit from the Logs list on the web page (or
+   `scp <user>@pnlast.local:pn-last/pnlast-logs/* .`), together with the felsökningslogg from the same
    time. Send them to Claude: they become rig tests in Profinet-analys (`tester/riggdata/`).
 
 ## Notes for the disturbance box later
