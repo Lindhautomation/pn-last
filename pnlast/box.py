@@ -285,8 +285,9 @@ class Box:
             sh("ip", "addr", "flush", "dev", p)
             sh("ip", "link", "set", p, "master", BRIDGE)
             # a two-port wire: nothing is learned, everything goes out of the other port
+            # (broadcast flooding is on by default; Ubuntu 22.04's `ip` cannot set it)
             sh("ip", "link", "set", p, "type", "bridge_slave", "learning", "off", "flood", "on",
-               "mcast_flood", "on", "bcast_flood", "on")
+               "mcast_flood", "on")
             sh("ip", "link", "set", p, "up")
         _write(f"/proc/sys/net/ipv6/conf/{BRIDGE}/disable_ipv6", "1")
         sh("ip", "link", "set", BRIDGE, "up")
