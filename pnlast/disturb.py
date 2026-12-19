@@ -153,9 +153,13 @@ class Disturber:
                     self.tc.netem(p, ["loss", f"{d['level']:g}%"])
                 stop.wait(d["time_s"])
             elif d["fault"] == "jitter":
-                half = d["level"] / 2.0
+                # "slot": frames are let out only at moments that come at random intervals up to the
+                # level, so each frame waits a random time and no frame overtakes another. (A random
+                # delay per frame, `netem delay D J`, lets frames overtake each other: measured on
+                # Ubuntu 22.04, 252 of 2000 frames out of order, also with a plain queue inside.)
+                low = max(1.0, d["level"] / 20.0)
                 for p in ports:
-                    self.tc.netem(p, ["delay", f"{half:g}us", f"{half:g}us"], keep_order=True)
+                    self.tc.netem(p, ["slot", f"{low:g}us", f"{d['level']:g}us"])
                 stop.wait(d["time_s"])
             else:
                 while not stop.is_set() and time.monotonic() < t_end:

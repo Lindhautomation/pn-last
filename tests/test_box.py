@@ -135,12 +135,10 @@ class SimulatedBox(unittest.TestCase):
         self.assertEqual([e["event"] for e in events], ["tool", "placement", "disturb_start", "disturb_stop"])
         self.assertEqual(events[1]["a"]["ip"], "192.168.1.3")
 
-    def test_direction_and_order(self):
+    def test_direction(self):
         self.call("/api/placement", {"source": "heard"})
         self.call("/api/disturb", {"fault": "jitter", "level": 500, "time_s": 30, "direction": "to_devices"})
-        self.assertEqual(self.ctl.dist.tc.active, {"portB": ["delay", "250us", "250us"]})
-        self.assertIn(["qdisc", "replace", "dev", "portB", "parent", "1:1", "pfifo", "limit", "1000"],
-                      self.ctl.dist.tc.calls)
+        self.assertEqual(self.ctl.dist.tc.active, {"portB": ["slot", "25us", "500us"]})
 
     def test_moved_box_is_refused(self):
         self.call("/api/placement", {"source": "heard"})

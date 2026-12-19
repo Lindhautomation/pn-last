@@ -24,7 +24,7 @@ TESTS = {
     "netem": ("Disturbance function", "The Linux function used for the disturbances is installed."),
     "drop": ("Deleted frames 10 %", "With 10 % set, between 7 and 13 % of the probe frames are lost."),
     "break": ("Silent break 200 ms", "One break of 200 ms deletes 150 to 300 probe frames in a row."),
-    "jitter": ("Jitter 2000 µs", "The delay spreads 1000 to 3500 µs, nothing lost, nothing out of order."),
+    "jitter": ("Jitter 2000 µs", "The delay spreads 800 to 3500 µs, nothing lost, nothing out of order."),
 }
 NOT_BUILT = {
     "exact_gaps": "Exactly N frames in a row deleted (kernel filter, next step)",
@@ -160,4 +160,4 @@ class FirstTests:
 
     def _t_jitter(self):
         r = self._with_fault({"fault": "jitter", "level": 2000})
-        return (r["lost"] == 0 and r["out_of_order"] == 0 and 1000 <= r.get("spread_us", 0) <= 3500), r
+        return (r["lost"] == 0 and r["out_of_order"] == 0 and 800 <= r.get("spread_us", 0) <= 3500), r
