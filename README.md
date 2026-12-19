@@ -23,9 +23,20 @@ diagnosis rules of Profinet-analys. Besides the net load, `pnlast serve --bridge
 `python -m pnlast serve --simulate --bridge a,b` shows the whole page on any computer, with a simulated box.
 Installation on the Protectli: `sudo sh install.sh`, see SETUP-VP2420.md.
 
-Not built yet: exactly N deleted frames in a row (kernel filter), disturbances aimed at one device,
-disturbances as steps in the scenario files with answer keys, the link to Profinet-analys, error frames,
-real link down.
+A step in a scenario file can be a disturbance, alone or together with net load, so a whole test runs
+from the tab Scenarier and writes one step log with the placement and one answer key file:
+
+```toml
+[[step]]
+name = "50 ms var 10:e s"
+hold_s = 120
+disturb = { fault = "break", level = 50, every_s = 10, direction = "both" }
+```
+
+Scenarios 07 to 09 are the first three. Their `expect` lines are not set yet.
+
+Not built yet: exactly N deleted frames in a row (kernel filter), disturbances aimed at one device, the link
+to Profinet-analys, error frames, real link down.
 
 ## What it sends
 

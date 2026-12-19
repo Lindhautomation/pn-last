@@ -15,7 +15,7 @@ FILES = sorted(glob.glob(os.path.join(HERE, "scenarios", "*.toml")))
 
 class ScenarioFolder(unittest.TestCase):
     def test_there_are_scenarios(self):
-        self.assertGreaterEqual(len(FILES), 6)
+        self.assertGreaterEqual(len(FILES), 9)
 
     def test_all_valid_and_dry_run(self):
         for path in FILES:

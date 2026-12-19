@@ -24,6 +24,7 @@ from . import VERSION, adapters as A, facit, guards, ntp
 from . import frames as F
 from .box import Box, BoxError
 from .disturb import Disturber
+from .faults import describe as describe_fault
 from .engine import Engine, Stop, StepLog
 from .modules import KNOWN_PARAMS, MODULES, ScenarioError
 from .scenario import DEFAULT_LIMITS, check_limits, describe, parse, tomllib
@@ -133,7 +134,17 @@ class Controller:
                 raise ScenarioError("; ".join(errs))
             if (body.get("network") or "").strip() != sc.network:
                 raise ScenarioError(f"type the network name '{sc.network}' to start")
-            if not self.simulate:
+            has_load = any(s.streams for s in sc.steps)
+            has_dist = any(s.disturb for s in sc.steps)
+            if has_dist:
+                if not self.dist:
+                    raise ScenarioError("this scenario has disturbance steps and this server has no bridge")
+                if not self.dist.netem_ok:
+                    raise ScenarioError("this box cannot disturb yet: " + self.dist.netem_problem)
+                if self.dist.running or self.tests.running:
+                    raise ScenarioError("a disturbance or a first-day test is running: stop it first")
+                self.box.check_placement()
+            if not self.simulate and has_load:
                 if not self.adapter:
                     raise ScenarioError("no load adapter: start the server with --adapter")
                 a = A.find_adapter(self.adapter.mac)
@@ -151,30 +162,36 @@ class Controller:
                             "planned_s": sc.duration_s, "started": time.time(), "step": None,
                             "steps": [{"index": s.index, "name": s.name, "hold_s": s.hold_s,
                                        "pct": round(sum(sc.pct(x.mbit(x.avg_fps)) for x in s.streams), 3),
-                                       "modules": [x.source.module for x in s.streams]} for s in sc.steps],
+                                       "modules": [x.source.module for x in s.streams],
+                                       "disturb": describe_fault(s.disturb).rsplit(", for ", 1)[0] if s.disturb else ""}
+                                      for s in sc.steps],
                             "allow_high": ah, "allow_disruptive": ad, "simulate": self.simulate}
             log.listeners.append(self._on_record)
             log.write("tool", version=VERSION, platform=sys.platform, host=platform.node(), mode="serve",
                       simulate=self.simulate, adapter=(self.adapter.__dict__ if self.adapter else None),
                       allow_high=ah, allow_disruptive=ad, limits=DEFAULT_LIMITS.effective(ah).__dict__,
                       client=body.get("_client"), watchdog=body.get("watchdog") or None)
+            if self.box:
+                log.write("placement", **(self.box.placement or {"kind": "not confirmed"}))
             if self.ntp_server:
                 log.write("clock_check", when="start", **ntp.offset(self.ntp_server))
             if body.get("watchdog"):
                 guards.start(stop, log, body["watchdog"], DEFAULT_LIMITS.watchdog_misses, keys=False)
             self.stop, self.log, self.state = stop, log, "running"
             self.heartbeat = time.monotonic()
-            self.thread = threading.Thread(target=self._run, args=(sc, base, ah), daemon=True)
+            self.thread = threading.Thread(target=self._run, args=(sc, base, ah, has_load), daemon=True)
             self.thread.start()
             return {"ok": True, "base": os.path.basename(base)}
 
-    def _run(self, sc, base, allow_high):
+    def _run(self, sc, base, allow_high, has_load=True):
         stop, log = self.stop, self.log
         result = "error"
         try:
-            sender = NullSender() if self.simulate else open_sender(self.adapter)
+            sender = NullSender() if self.simulate or not has_load else open_sender(self.adapter)
             with sender:
-                result = Engine(sc, sender, log, stop, DEFAULT_LIMITS.effective(allow_high).max_pct).run()
+                engine = Engine(sc, sender, log, stop, DEFAULT_LIMITS.effective(allow_high).max_pct)
+                engine.disturber = self.dist
+                result = engine.run()
         except Exception as e:
             stop.set(f"error: {e}")
             log.write("error", message=str(e))

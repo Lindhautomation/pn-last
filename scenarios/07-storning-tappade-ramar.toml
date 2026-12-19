@@ -1,0 +1,43 @@
+# Chaos Box scenario 7: frames deleted at random on the link where the box sits, in three levels.
+# Run it from the web page of the box (tab Scenarier). The box must sit in the link under test
+# and its placement must be confirmed. Needs no flags.
+# What it is for: the frame gap and cable rules of Profinet-analys, on the devices behind the box.
+# Answer key: NOT set yet. The expect lines are added together with Mattias after the first rig
+# run, when we have seen what the INspektor reports at each level.
+name = "Storning: tappade ramar, steg"
+network = "rigg"
+
+[[step]]
+name = "fore (ostord)"
+module = "pause"
+hold_s = 60
+
+[[step]]
+name = "0,1 % tappade ramar"
+hold_s = 180
+disturb = { fault = "drop", level = 0.1 }
+
+[[step]]
+name = "paus"
+module = "pause"
+hold_s = 60
+
+[[step]]
+name = "1 % tappade ramar"
+hold_s = 180
+disturb = { fault = "drop", level = 1 }
+
+[[step]]
+name = "paus"
+module = "pause"
+hold_s = 60
+
+[[step]]
+name = "5 % tappade ramar"
+hold_s = 120
+disturb = { fault = "drop", level = 5 }
+
+[[step]]
+name = "efter"
+module = "pause"
+hold_s = 120

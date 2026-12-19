@@ -174,6 +174,49 @@ class SimulatedBox(unittest.TestCase):
         self.assertTrue(self.wait(lambda: not self.ctl.dist.running, 3))
         self.assertEqual(self.ctl.dist.last["result"], "completed")
 
+    def test_disturbance_steps_in_a_scenario(self):
+        text = ('name = "Stegtest"\nnetwork = "rigg"\n'
+                '[[step]]\nname = "tappar"\nhold_s = 1\ndisturb = { fault = "drop", level = 2 }\n'
+                'expect = [{ rule = "luckor", severity = "varning" }]\ncheck_before_end_s = 0\n'
+                '[[step]]\nmodule = "pause"\nhold_s = 1\n'
+                '[[step]]\nname = "avbrott"\nhold_s = 1\n'
+                'disturb = { fault = "break", level = 100, every_s = 0.4, direction = "to_plc" }\n')
+        code, j = self.call("/api/validate", {"text": text})
+        self.assertTrue(j["ok"], j)
+        self.assertIn("2 % of the frames deleted at random, both directions", "\n".join(j["plan"]))
+        code, j = self.call("/api/run", {"text": text, "network": "rigg"})
+        self.assertEqual(code, 400)                                   # placement first
+        self.assertIn("where the box is connected", j["error"])
+        self.call("/api/placement", {"source": "heard"})
+        code, j = self.call("/api/run", {"text": text, "network": "rigg"})
+        self.assertEqual(code, 200, j)
+        seen = []
+        end = time.time() + 8
+        while time.time() < end and self.ctl.state != "idle":
+            self.call("/api/heartbeat", {})
+            if self.ctl.dist.tc.active and dict(self.ctl.dist.tc.active) not in seen:
+                seen.append(dict(self.ctl.dist.tc.active))
+            time.sleep(0.03)
+        self.assertEqual(self.ctl.last["result"], "completed", self.ctl.last)
+        self.assertEqual(seen, [{"portA": ["loss", "2%"], "portB": ["loss", "2%"]}, {"portA": ["loss", "100%"]}])
+        self.assertEqual(self.ctl.dist.tc.active, {})
+        base = self.ctl.last["base"]
+        with open(os.path.join(self.tmp.name, base + ".jsonl"), encoding="utf-8") as f:
+            ev = [json.loads(x) for x in f]
+        kinds = [e["event"] for e in ev]
+        self.assertEqual(kinds.count("disturb_start"), 2)
+        self.assertEqual(kinds.count("disturb_stop"), 2)
+        self.assertIn("placement", kinds)
+        self.assertGreaterEqual(kinds.count("break_on"), 2)
+        self.assertEqual([e["step"] for e in ev if e["event"] == "disturb_start"], [1, 3])
+        with open(os.path.join(self.tmp.name, base + ".facit.json"), encoding="utf-8") as f:
+            fac = json.load(f)
+        self.assertIn("2 % of the frames deleted at random", fac["kontroller"][0]["text"])
+        # a wrong disturbance is refused when the file is read
+        code, j = self.call("/api/validate", {"text": text.replace("level = 2 ", "level = 200 ")})
+        self.assertFalse(j["ok"])
+        self.assertIn("at most 100", j["errors"][0])
+
     def test_first_day_tests(self):
         code, j = self.call("/api/firsttest", {"test": "drop"})
         self.assertIn("bench loop", j["error"])

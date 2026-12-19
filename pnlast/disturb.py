@@ -16,33 +16,12 @@ import re
 import subprocess
 import threading
 import time
-from dataclasses import dataclass
 from datetime import datetime
 
 from . import VERSION
 from .box import Box, BoxError
 from .engine import Stop, StepLog
-
-
-@dataclass(frozen=True)
-class DisturbLimits:
-    """Safety limits (proposed 19 Dec 2026, awaiting Mattias's approval)."""
-    time_s: float = 900.0          # longest disturbance, also for "until stop"
-    drop_pct: float = 100.0
-    break_ms: float = 10_000.0     # longest single silent break
-    break_every_min_s: float = 0.2  # shortest time between two breaks
-    jitter_us: float = 50_000.0
-
-
-LIMITS = DisturbLimits()
-
-# fault -> (unit of the level, what the level means, rules of the analyzer it is meant to exercise)
-FAULTS = {
-    "drop": ("%", "share of the frames that is deleted at random", ["frame gaps", "cable"]),
-    "break": ("ms", "length of each silent break: everything is deleted, the link stays up", ["frame gaps", "outage"]),
-    "jitter": ("µs", "frames are held back a random time between 0 and this value", ["jitter"]),
-}
-DIRECTIONS = ("both", "to_devices", "to_plc")
+from .faults import DIRECTIONS, FAULTS, LIMITS, DisturbLimits, check_request, describe  # noqa: F401
 
 
 class Tc:
@@ -103,46 +82,6 @@ class Tc:
             subprocess.run(["ip", "link", "del", name], capture_output=True)
 
 
-def check_request(body: dict) -> dict:
-    """Validated disturbance from a request. Raises BoxError with a plain reason."""
-    fault = body.get("fault")
-    if fault not in FAULTS:
-        raise BoxError("fault must be one of: " + ", ".join(FAULTS))
-    direction = body.get("direction") or "both"
-    if direction not in DIRECTIONS:
-        raise BoxError("direction must be both, to_devices or to_plc")
-    try:
-        level = float(body.get("level"))
-        time_s = float(body.get("time_s") or LIMITS.time_s)
-        every_s = float(body.get("every_s") or 0)
-    except (TypeError, ValueError):
-        raise BoxError("level, time_s and every_s must be numbers")
-    if not 0 < time_s <= LIMITS.time_s:
-        raise BoxError(f"the time must be between 1 s and {LIMITS.time_s:g} s")
-    top = {"drop": LIMITS.drop_pct, "break": LIMITS.break_ms, "jitter": LIMITS.jitter_us}[fault]
-    if not 0 < level <= top:
-        raise BoxError(f"the level must be above 0 and at most {top:g} {FAULTS[fault][0]}")
-    if fault == "break":
-        if every_s and every_s < LIMITS.break_every_min_s:
-            raise BoxError(f"breaks can come at most every {LIMITS.break_every_min_s:g} s")
-        if every_s and level / 1000.0 >= every_s:
-            raise BoxError("the break is as long as the time between breaks: that is a constant break")
-    else:
-        every_s = 0.0
-    return {"fault": fault, "level": level, "every_s": every_s, "time_s": time_s, "direction": direction}
-
-
-def describe(d: dict) -> str:
-    where = {"both": "both directions", "to_devices": "towards the devices", "to_plc": "towards the PLC"}[d["direction"]]
-    if d["fault"] == "drop":
-        what = f"{d['level']:g} % of the frames deleted at random"
-    elif d["fault"] == "break":
-        what = f"silent break of {d['level']:g} ms" + (f" every {d['every_s']:g} s" if d["every_s"] else ", once")
-    else:
-        what = f"jitter up to {d['level']:g} µs"
-    return f"{what}, {where}, for {d['time_s']:g} s"
-
-
 class Disturber:
     def __init__(self, box: Box, log_dir: str, tc: Tc | None = None):
         self.box = box
@@ -173,8 +112,11 @@ class Disturber:
     def running(self) -> bool:
         return bool(self.thread and self.thread.is_alive())
 
-    def start(self, body: dict, check_placement: bool = True) -> dict:
+    def start(self, body: dict, check_placement: bool = True, log: StepLog | None = None,
+              step: int | None = None) -> dict:
+        """Start a disturbance. With `log` it is one step of a scenario and writes into that log."""
         d = check_request(body)
+        own_log = log is None
         with self.lock:
             if self.running:
                 raise BoxError("a disturbance is already running: stop it first")
@@ -182,27 +124,30 @@ class Disturber:
                 raise BoxError("this box cannot disturb yet: " + self.netem_problem)
             if check_placement:
                 self.box.check_placement()
-            os.makedirs(self.log_dir, exist_ok=True)
-            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-            base = f"pnlast-{stamp}-storning-{d['fault']}"
-            log = StepLog(os.path.join(self.log_dir, base + ".jsonl"))
+            base = ""
+            if own_log:
+                os.makedirs(self.log_dir, exist_ok=True)
+                stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+                base = f"pnlast-{stamp}-storning-{d['fault']}"
+                log = StepLog(os.path.join(self.log_dir, base + ".jsonl"))
             stop = Stop()
             self.current = {**d, "text": describe(d), "started": time.time(), "base": base,
                             "placement": self.box.placement_text(), "breaks": 0}
-            log.write("tool", version=VERSION, mode="disturb", simulate=self.box.simulate,
-                      ports={"a": self.box.port_a, "b": self.box.port_b}, client=body.get("_client"))
-            log.write("placement", **(self.box.placement or {"kind": "not confirmed"}))
+            if own_log:
+                log.write("tool", version=VERSION, mode="disturb", simulate=self.box.simulate,
+                          ports={"a": self.box.port_a, "b": self.box.port_b}, client=body.get("_client"))
+                log.write("placement", **(self.box.placement or {"kind": "not confirmed"}))
             self.stop = stop
-            self.thread = threading.Thread(target=self._run, args=(d, log, stop), daemon=True)
+            self.thread = threading.Thread(target=self._run, args=(d, log, stop, own_log, step), daemon=True)
             self.thread.start()
             return {"ok": True, "base": base, "text": self.current["text"]}
 
-    def _run(self, d: dict, log: StepLog, stop: Stop) -> None:
+    def _run(self, d: dict, log: StepLog, stop: Stop, own_log: bool = True, step: int | None = None) -> None:
         ports = self.ports(d["direction"])
         t_end = time.monotonic() + d["time_s"]
         result = "completed"
         try:
-            log.write("disturb_start", **d, ports=ports)
+            log.write("disturb_start", **d, ports=ports, **({} if step is None else {"step": step}))
             if d["fault"] == "drop":
                 for p in ports:
                     self.tc.netem(p, ["loss", f"{d['level']:g}%"])
@@ -236,8 +181,10 @@ class Disturber:
         finally:
             stats = {p: self.tc.stats(p) for p in ports} if d["fault"] != "break" else {}
             self.clear_all()
-            log.write("disturb_stop", result=result, reason=stop.reason, counted=stats)
-            log.close()
+            log.write("disturb_stop", result=result, reason=stop.reason, counted=stats,
+                      **({} if step is None else {"step": step}))
+            if own_log:
+                log.close()
             self.last = {**self.current, "result": result, "reason": stop.reason, "ended": time.time()}
             self.current = {}
 

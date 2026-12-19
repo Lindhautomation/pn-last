@@ -384,7 +384,7 @@ async function poll() {
     const st = cur.steps.find(s => s.index === cur.step);
     $("lvStep").textContent = st ? `${st.index}/${cur.steps.length} ${st.name} (${fmtS(j.now - cur.step_started)} / ${fmtS(st.hold_s)})` : "–";
     $("stepTable").innerHTML = `<tr><th>#</th><th>Step</th><th>Time</th><th>Planned load</th><th>Modules</th></tr>` +
-      cur.steps.map(s => `<tr class="${s.index === cur.step ? "cur" : s.index < cur.step ? "done" : ""}"><td>${s.index}</td><td>${esc(s.name)}</td><td>${fmtS(s.hold_s)}</td><td>${s.pct} %</td><td>${esc(s.modules.join(", ") || "pause")}</td></tr>`).join("");
+      cur.steps.map(s => `<tr class="${s.index === cur.step ? "cur" : s.index < cur.step ? "done" : ""}"><td>${s.index}</td><td>${esc(s.name)}</td><td>${fmtS(s.hold_s)}</td><td>${s.pct} %</td><td>${esc([s.disturb, ...s.modules].filter(Boolean).join(", ") || "pause")}</td></tr>`).join("");
     $("lvPct").textContent = last ? last.total_pct.toFixed(2) + " %" : "0 %";
     $("lvFps").textContent = last ? Object.entries(last.fps).map(([m, v]) => `${m} ${Math.round(v)}`).join(" · ") || "–" : "–";
   } else {
