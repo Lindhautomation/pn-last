@@ -19,7 +19,7 @@ FCS = 4  # bytes; Mbit/s and % count the frame including FCS, like switch octet 
 @dataclass(frozen=True)
 class Limits:
     """Safety defaults (proposed 10 Dec 2026, awaiting Mattias's approval)."""
-    max_pct: float = 30.0          # total average load, % of the reference link
+    max_pct: float = 70.0          # total average load, % of the reference link (Mattias 19 Dec 2026: at least 60, max about 70; the analyzer turns red at 50)
     dcp_fps: float = 200.0         # DCP Identify frames/s
     arp_fps: float = 1000.0        # ARP frames/s
     step_s: float = 60.0           # longest step with traffic

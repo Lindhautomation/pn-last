@@ -80,9 +80,9 @@ class Api(unittest.TestCase):
 
     def test_validate(self):
         code, j = self.call("/api/validate", {"quick": {"module": "udp", "dst_mac": "00:1b:1b:11:22:33",
-                                                         "dst_ip": "192.168.1.10", "rate_pct": 40, "hold_s": 5}})
+                                                         "dst_ip": "192.168.1.10", "rate_pct": 80, "hold_s": 5}})
         self.assertFalse(j["ok"])
-        self.assertTrue(any("cap 30" in e for e in j["errors"]))
+        self.assertTrue(any("cap 70" in e for e in j["errors"]))
         code, j = self.call("/api/validate", {"name": "02-dcp-olosta-namn.toml"})
         self.assertTrue(j["ok"])
         self.assertEqual(j["network"], "rigg")

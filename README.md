@@ -113,7 +113,7 @@ including FCS (like switch octet counters). % is of the scenario's `reference_li
 
 | Lock | Default | Raise with |
 | --- | --- | --- |
-| Total average load | 30 % of the reference link | `--allow-high` (100 %) |
+| Total average load | 70 % of the reference link | `--allow-high` (100 %) |
 | DCP Identify | 200 frames/s | `--allow-high` (5000/s) |
 | ARP | 1000 frames/s | `--allow-high` (20000/s) |
 | Step with traffic | 60 s | `--allow-high` (600 s) |
