@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PN-Last</title>
-<!-- Functional first version (phase 2). Josef does the visual design later: all logic is in
-     the <script> at the bottom and talks only to the REST API (/api/...). -->
+<title>Chaos Box</title>
+<!-- Functional first version. The four tabs and their order are Josef's (Trafik, Scenarier, Hälsa, Logg);
+     he does the visual design later. All logic is in the <script> at the bottom and talks only to the
+     REST API (/api/...), so the look can change without moving any function. -->
 <style>
   :root { --red:#c62828; --bg:#f6f7f9; --card:#fff; --line:#d9dde3; --text:#1d2329; --muted:#66707a; --ok:#2e7d32; --warn:#b26a00; }
   * { box-sizing:border-box; }
@@ -46,19 +47,75 @@
   .kv div span { display:block; color:var(--muted); font-size:12px; }
   progress { width:100%; height:10px; }
   #qparams label { min-width:200px; }
+  #dstate { padding:3px 10px; border-radius:12px; font-weight:600; background:var(--red); display:none; }
+  #placeChip { padding:3px 10px; border-radius:12px; background:#4b5560; cursor:pointer; max-width:100%; }
+  #placeChip.ok { background:#2f5d8a; } #placeChip.bad { background:var(--warn); }
+  nav { display:flex; background:#2b333c; position:sticky; top:0; z-index:9; }
+  nav button { flex:1; border:0; border-radius:0; background:none; color:#c9d1d9; padding:12px 6px; font-size:15px;
+               border-bottom:3px solid transparent; }
+  nav button.on { color:#fff; border-bottom-color:#fff; font-weight:600; }
+  .cards { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:10px; }
+  @media (max-width:700px) { .cards { grid-template-columns:minmax(0,1fr); } }
+  .card { border:2px solid var(--line); border-radius:10px; padding:10px 12px; cursor:pointer; background:#fff; text-align:left; }
+  .card.on { border-color:#1565c0; background:#eef4fd; }
+  .card b { display:block; font-size:15px; }
+  .knob { display:grid; grid-template-columns:80px minmax(0,1fr) 170px; gap:10px; align-items:center; margin:10px 0; }
+  .knob b { font-size:12px; letter-spacing:.06em; color:var(--muted); }
+  .knob input[type=range] { width:100%; }
+  .knob input[type=number] { width:70px; }
+  #distBtn { font-size:17px; font-weight:700; padding:12px 28px; border:0; border-radius:8px; background:var(--red); color:#fff; }
+  #distBtn.stop { background:#20262d; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; font-weight:600; background:#eceff3; }
+  .pill.yes { background:#dff3e2; color:var(--ok); } .pill.no { background:#fde2e2; color:var(--red); }
+  .two { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:10px; }
+  @media (max-width:700px) { .two { grid-template-columns:minmax(0,1fr); } }
+  .side { border:1px solid var(--line); border-radius:8px; padding:8px 10px; }
+  .side input { width:100%; margin:2px 0 6px; }
+  section { overflow-x:auto; } #firstTable td, #logTable td { overflow-wrap:anywhere; }
+  .side label { display:block; } #firstTable button { white-space:nowrap; }
 </style>
 </head>
 <body>
 <header>
-  <h1>PN-Last <span id="ver" class="muted"></span></h1>
+  <h1>Chaos Box <span id="ver" class="muted"></span></h1>
   <span id="state">…</span>
+  <span id="dstate">DISTURBING</span>
+  <span id="placeChip" title="Where the box is connected. Click to change.">…</span>
   <span id="now"></span>
   <button id="stopBtn" title="Stops sending at once (Esc also works on this page)">STOP</button>
 </header>
 
+<nav id="tabs">
+  <button data-go="trafik" class="on">Trafik</button>
+  <button data-go="scenarier">Scenarier</button>
+  <button data-go="halsa">Hälsa</button>
+  <button data-go="logg">Logg</button>
+</nav>
+
 <main>
-  <section class="wide" id="live">
-    <h2>Live</h2>
+  <section class="wide" id="dist" data-tab="trafik">
+    <h2>Disturbance on the link</h2>
+    <div id="distNoBox" class="muted" style="display:none">This server runs without the inline bridge, so only net load is available.</div>
+    <div id="distBody">
+      <div class="cards" id="faultCards">
+        <button class="card on" data-fault="drop"><b>Deleted frames</b><span class="muted">A share of the frames is deleted at random, as on a bad cable.</span></button>
+        <button class="card" data-fault="break"><b>Silent break</b><span class="muted">Everything is deleted for a short time. The link stays up.</span></button>
+        <button class="card" data-fault="jitter"><b>Jitter</b><span class="muted">Frames are held back a random time.</span></button>
+      </div>
+      <div class="knob"><b>NIVÅ</b><input type="range" id="dLevelR"><span><input type="number" id="dLevel" step="any"> <span id="dUnit"></span></span></div>
+      <div class="knob" id="dEveryRow"><b>HUR OFTA</b><input type="range" id="dEveryR" min="0" max="60" step="0.5"><span><input type="number" id="dEvery" step="any" min="0"> s <span class="muted">(0 = once)</span></span></div>
+      <div class="knob"><b>TID</b><input type="range" id="dTimeR" min="5" max="900" step="5"><span><input type="number" id="dTime" min="1" max="900"> s</span></div>
+      <div class="row">
+        <label>Direction <select id="dDir"><option value="both">both directions</option><option value="to_devices">towards the devices</option><option value="to_plc">towards the PLC</option></select></label>
+        <button id="distBtn">START</button>
+        <span id="distNow"></span>
+      </div>
+      <div id="distMsg" class="msg"></div>
+    </div>
+  </section>
+
+  <section class="wide" id="live" data-tab="trafik scenarier">
+    <h2>Net load, live</h2>
     <div class="kv">
       <div><span>Total load now</span><b class="big" id="lvPct">–</b></div>
       <div><span>Frames/s per module</span><b id="lvFps">–</b></div>
@@ -73,7 +130,7 @@
     <div id="lastRun" class="msg"></div>
   </section>
 
-  <section id="scen">
+  <section id="scen" class="wide" data-tab="scenarier">
     <h2>Scenarios</h2>
     <table id="scenTable"></table>
     <div id="scenEdit" style="display:none; margin-top:10px">
@@ -82,8 +139,8 @@
     </div>
   </section>
 
-  <section id="quick">
-    <h2>Quick test</h2>
+  <section id="quick" class="wide" data-tab="trafik">
+    <h2>Net load by hand</h2>
     <div class="row">
       <label>Module <select id="qModule"></select></label>
       <label>Rate <input type="number" id="qRate" value="1" step="any" min="0" style="width:90px"></label>
@@ -99,8 +156,8 @@
     <div class="muted" id="qRules"></div>
   </section>
 
-  <section class="wide" id="runbox">
-    <h2>Start</h2>
+  <section class="wide" id="runbox" data-tab="trafik scenarier">
+    <h2>Start net load</h2>
     <div class="row">
       <span>Run: <b id="runWhat">pick a scenario or use the quick test</b></span>
     </div>
@@ -117,7 +174,44 @@
     <div id="plan" class="msg"></div>
   </section>
 
-  <section class="wide" id="logs">
+  <section class="wide" id="health" data-tab="halsa">
+    <h2>The box</h2>
+    <div id="healthBody" class="muted">…</div>
+  </section>
+
+  <section class="wide" id="place" data-tab="halsa">
+    <h2>Where the box is connected</h2>
+    <div id="placeNow" class="msg"></div>
+    <div class="two" style="margin-top:8px">
+      <div class="side"><b>Port A, towards the PLC</b><div id="heardA" class="muted"></div>
+        <label>IP address<input type="text" id="mAip" placeholder="192.168.1.5"></label>
+        <label>PROFINET name<input type="text" id="mAname"></label>
+        <label>Port of the neighbour<input type="text" id="mAport" placeholder="port-002"></label></div>
+      <div class="side"><b>Port B, towards the devices</b><div id="heardB" class="muted"></div>
+        <label>IP address<input type="text" id="mBip" placeholder="192.168.1.10"></label>
+        <label>PROFINET name<input type="text" id="mBname"></label>
+        <label>Port of the neighbour<input type="text" id="mBport" placeholder="port-001"></label></div>
+    </div>
+    <div class="row">
+      <label>INspektor TAP <select id="mTap"><option value="unknown">not said</option><option value="after_box">after the box, towards the devices</option><option value="before_box">before the box, towards the PLC</option><option value="none">not in this link</option></select></label>
+    </div>
+    <div class="row">
+      <button id="placeHeard" class="go">Confirm what the box hears</button>
+      <button id="placeManual">Save what I typed</button>
+      <button id="placeClear">Clear</button>
+    </div>
+    <div id="placeMsg" class="msg"></div>
+  </section>
+
+  <section class="wide" id="first" data-tab="halsa">
+    <h2>First-day tests</h2>
+    <div class="muted" id="firstLoop"></div>
+    <div class="row"><label><input type="checkbox" id="benchOk"> The box is on the bench loop and not in a PROFINET network</label></div>
+    <table id="firstTable"></table>
+    <div id="firstMsg" class="msg"></div>
+  </section>
+
+  <section class="wide" id="logs" data-tab="logg">
     <h2>Logs <button id="logRefresh" style="float:right">Refresh</button></h2>
     <div class="muted">Step log (.jsonl) and facit (.facit.json) per run. Send both together with the felsökningslogg from the same time.</div>
     <table id="logTable"></table>
@@ -149,7 +243,7 @@ let modules = {}, selected = null, mode = "none", status = null, rates = [];
 async function stopNow() {
   const r = await fetch("/api/stop", { method: "POST" }).then(r => r.json()).catch(() => null);
   $("now").textContent = r ? (r.stopped ? "Stop sent." : "Nothing was running.") : "Stop failed: no answer from the box!";
-  poll();
+  poll(); loadBox();
 }
 $("stopBtn").onclick = stopNow;
 document.addEventListener("keydown", e => { if (e.key === "Escape") stopNow(); });
@@ -305,12 +399,13 @@ async function poll() {
       (L.reason ? ` (${esc(L.reason)})` : "") + ` · ${L.checks} facit checks · log ${esc(L.base)}`;
   }
   drawChart(capNow);
+  showBoxStatus(j.box);
   if (j.state === "idle" && beat === 1) { beat = 0; loadLogs(); }
   if (j.state !== "idle") beat = 1;
 }
 
-// heartbeat: while this page is open and a run is active, the box keeps sending
-setInterval(() => { if (status && status.state !== "idle") api("/api/heartbeat", {}); }, 1000);
+// heartbeat: while this page is open and something is active, the box keeps going
+setInterval(() => { if (status && (status.state !== "idle" || (status.box && status.box.disturbing))) api("/api/heartbeat", {}); }, 1000);
 setInterval(poll, 1000);
 
 // ---------------------------------------------------------------- logs
@@ -322,7 +417,119 @@ async function loadLogs() {
 }
 $("logRefresh").onclick = loadLogs;
 
-loadScenarios(); loadLogs(); poll();
+// ---------------------------------------------------------------- tabs
+let tab = "trafik";
+function showTab(t) {
+  tab = t;
+  for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("on", b.dataset.go === t);
+  for (const s of document.querySelectorAll("main > section")) s.style.display = s.dataset.tab.split(" ").includes(t) ? "" : "none";
+  if (t === "halsa") loadBox();
+  if (t === "logg") loadLogs();
+  if (status) drawChart(status.limits.max_pct);
+}
+for (const b of document.querySelectorAll("#tabs button")) b.onclick = () => showTab(b.dataset.go);
+$("placeChip").onclick = () => showTab("halsa");
+
+// ---------------------------------------------------------------- disturbance (Trafik)
+const KNOBS = { drop: { unit: "%", min: 0.1, max: 100, step: 0.1, def: 1 },
+                break: { unit: "ms", min: 10, max: 10000, step: 10, def: 200 },
+                jitter: { unit: "µs", min: 50, max: 50000, step: 50, def: 500 } };
+let fault = "drop";
+function link(range, num) { range.oninput = () => { num.value = range.value; }; num.oninput = () => { range.value = num.value; }; }
+link($("dLevelR"), $("dLevel")); link($("dEveryR"), $("dEvery")); link($("dTimeR"), $("dTime"));
+function pickFault(f) {
+  fault = f; const k = KNOBS[f];
+  for (const c of document.querySelectorAll("#faultCards .card")) c.classList.toggle("on", c.dataset.fault === f);
+  for (const el of [$("dLevelR"), $("dLevel")]) { el.min = k.min; el.max = k.max; el.step = k.step; el.value = k.def; }
+  $("dUnit").textContent = k.unit;
+  $("dEveryRow").style.display = f === "break" ? "" : "none";
+}
+for (const c of document.querySelectorAll("#faultCards .card")) c.onclick = () => pickFault(c.dataset.fault);
+pickFault("drop"); $("dEvery").value = $("dEveryR").value = 10; $("dTime").value = $("dTimeR").value = 60;
+
+$("distBtn").onclick = async () => {
+  if (status && status.box && status.box.disturbing) return stopNow();
+  const j = await api("/api/disturb", { fault, level: Number($("dLevel").value), every_s: Number($("dEvery").value),
+                                        time_s: Number($("dTime").value), direction: $("dDir").value });
+  $("distMsg").innerHTML = j.ok ? `<span class="okc">Started: ${esc(j.text)}</span>` : `<span class="err">Not started: ${esc(j.error || "no answer")}</span>`;
+  poll();
+};
+
+function showBoxStatus(b) {
+  $("distNoBox").style.display = b ? "none" : ""; $("distBody").style.display = b ? "" : "none";
+  const chip = $("placeChip");
+  if (!b) { chip.textContent = "no bridge"; chip.className = ""; $("dstate").style.display = "none"; return; }
+  chip.textContent = b.placement_differs.length ? "Box moved? Confirm the placement" :
+    b.placement_stored ? "Box " + b.placement_text : "Where is the box? Click here";
+  chip.className = b.placement_ok ? "ok" : "bad";
+  $("dstate").style.display = b.disturbing ? "inline-block" : "none";
+  $("distBtn").textContent = b.disturbing ? "STOP" : "START"; $("distBtn").className = b.disturbing ? "stop" : "";
+  const d = b.disturbance, L = b.last_disturbance;
+  $("distNow").textContent = b.disturbing && d.text ? `${d.text} · ${fmtS(status.now - d.started)} / ${fmtS(d.time_s)}`
+    : L && L.text ? `Last: ${L.text} · ${L.result}${L.reason ? " (" + L.reason + ")" : ""}` : "";
+}
+
+// ---------------------------------------------------------------- Hälsa
+const yn = v => v === true ? `<span class="pill yes">YES</span>` : v === false ? `<span class="pill no">NO</span>` : `<span class="pill">–</span>`;
+const nb = n => n ? [n.ip, n.name, n.port, n.mac].filter(Boolean).map(esc).join(" · ") : "";
+function detail(d) {
+  if (!d) return "";
+  if (d.error) return "Error: " + d.error;
+  if (d.sent != null) return `${d.received} of ${d.sent} frames came through, ${d.lost} lost (${d.lost_pct} %), longest gap ${d.longest_gap} in a row, ` +
+    `${d.out_of_order} out of order` + (d.delay_avg_us != null ? `, delay ${d.delay_min_us} to ${d.delay_max_us} µs (average ${d.delay_avg_us}, spread ${d.spread_us})` : "");
+  if (d.problems) return d.problems.length ? d.problems.join("; ") : Object.values(d.ports || {}).map(p => `${p.name}: ${p.link ? (p.speed_mbit || "?") + " Mbit/s " + (p.duplex || "") : "no link"}`).join(", ");
+  return Object.entries(d).filter(([, v]) => v !== "").map(([k, v]) => `${k.replace(/_/g, " ")}: ${v === true ? "yes" : v === false ? "no" : v}`).join(", ");
+}
+let box = null;
+async function loadBox() {
+  const j = await api("/api/box");
+  if (j._status !== 200) return;
+  box = j;
+  if (!j.present) { $("healthBody").textContent = "This server runs without the inline bridge (net load only)."; $("place").style.display = $("first").style.display = "none"; return; }
+  const port = (label, p) => `<tr><td>${label}</td><td>${esc(p.name)}</td><td>${yn(p.link)}</td><td>${p.speed_mbit ? p.speed_mbit + " Mbit/s " + esc(p.duplex) : "–"}</td>
+    <td>${p.rx_packets} / ${p.tx_packets}</td><td>${p.rx_errors + p.tx_errors + p.rx_crc_errors}</td></tr>`;
+  $("healthBody").innerHTML = `<div class="kv"><div><span>Bridge up</span>${yn(j.bridge.up)}</div><div><span>LLDP passes</span>${yn(j.bridge.lldp_passes)}</div>
+    <div><span>Bridge without address</span>${yn(!j.bridge.has_address)}</div><div><span>Disturbance function</span>${yn(j.disturb.netem_ok)}</div>
+    <div><span>Version</span><b>${esc(status ? status.version : "")}${j.simulate ? " · simulated box" : ""}</b></div>
+    <div><span>Clock of the box (UTC)</span><b>${status ? new Date(status.now * 1000).toISOString().slice(0, 19).replace("T", " ") : ""}</b></div></div>
+    <table><tr><th></th><th>Port</th><th>Link</th><th>Speed</th><th>Frames in / out</th><th>Errors</th></tr>
+    ${port("A, towards the PLC", j.ports.a)}${port("B, towards the devices", j.ports.b)}</table>
+    <div class="msg ${j.problems.length ? "err" : "okc"}">${j.problems.length ? "Problems:\n- " + j.problems.map(esc).join("\n- ") : "No problems found."}</div>`;
+  const p = j.placement;
+  $("placeNow").innerHTML = p.stored
+    ? `Confirmed: the box sits <b>${esc(p.text)}</b> <span class="muted">(${esc(p.stored.source === "heard" ? "heard by the box" : "typed by hand")}, ${esc(p.stored.confirmed_utc)} UTC)</span>` +
+      (p.differs.length ? `\n<span class="err">The neighbour on port ${p.differs.map(x => x.toUpperCase()).join(" and ")} is now a different one. Nothing can be started until the placement is confirmed again.</span>` : "")
+    : `<span class="err">Not said yet. No disturbance can be started before this is confirmed.</span>`;
+  $("heardA").textContent = p.heard.a ? "The box hears: " + [p.heard.a.ip, p.heard.a.name, p.heard.a.port].filter(Boolean).join(" · ") : "The box hears no neighbour here (yet).";
+  $("heardB").textContent = p.heard.b ? "The box hears: " + [p.heard.b.ip, p.heard.b.name, p.heard.b.port].filter(Boolean).join(" · ") : "The box hears no neighbour here (yet).";
+  $("placeHeard").disabled = !p.proposal;
+  const f = j.first_tests;
+  $("firstLoop").textContent = "Bench loop: " + f.loop + (j.test_ports ? ` Test ports: ${j.test_ports[0]} sends, ${j.test_ports[1]} receives.` : j.simulate ? "" : " No test ports are set up.");
+  $("firstTable").innerHTML = `<tr><th>Test</th><th>Yes when</th><th>Result</th><th></th><th></th></tr>` + f.tests.map(t =>
+    `<tr><td><b>${esc(t.title)}</b></td><td>${esc(t.pass_when)}</td><td>${f.running === t.id ? "running…" : yn(t.ok)}${t.utc ? `<div class="muted">${esc(t.utc)}</div>` : ""}</td>
+     <td class="muted" style="font-size:12px">${esc(detail(t.detail))}</td>
+     <td><button data-test="${t.id}" ${f.running ? "disabled" : ""}>Run</button></td></tr>`).join("") +
+    Object.values(f.not_built).map(t => `<tr class="done"><td>${esc(t)}</td><td colspan="4">not built yet</td></tr>`).join("");
+  for (const b of $("firstTable").querySelectorAll("button[data-test]")) b.onclick = async () => {
+    const r = await api("/api/firsttest", { test: b.dataset.test, bench_confirmed: $("benchOk").checked });
+    $("firstMsg").innerHTML = r.ok ? "" : `<span class="err">${esc(r.error)}</span>`;
+    loadBox();
+  };
+  if (f.running) setTimeout(loadBox, 700);
+}
+async function savePlace(body) {
+  body.tap = $("mTap").value;
+  const r = await api("/api/placement", body);
+  $("placeMsg").innerHTML = r.ok ? `<span class="okc">Saved.</span>` : `<span class="err">${esc(r.error)}</span>`;
+  loadBox(); poll();
+}
+$("placeHeard").onclick = () => savePlace({ source: "heard" });
+$("placeManual").onclick = () => savePlace({ source: "manual",
+  a: { ip: $("mAip").value, name: $("mAname").value, port: $("mAport").value },
+  b: { ip: $("mBip").value, name: $("mBname").value, port: $("mBport").value } });
+$("placeClear").onclick = () => savePlace({ action: "clear" });
+
+showTab("trafik"); loadScenarios(); loadLogs(); poll(); loadBox();
 </script>
 </body>
 </html>

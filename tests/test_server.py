@@ -53,7 +53,7 @@ class Api(unittest.TestCase):
 
     def test_page_served_without_token(self):
         with urllib.request.urlopen(self.base + "/", timeout=5) as r:
-            self.assertIn(b"PN-Last", r.read())
+            self.assertIn(b"Chaos Box", r.read())
 
     def test_token_required(self):
         self.assertEqual(self.call("/api/status", token="wrong")[0], 401)

@@ -5,3 +5,4 @@ pnlast-logs/
 .venv/
 tests/screenshots/
 node_modules/
+chaosbox-state/

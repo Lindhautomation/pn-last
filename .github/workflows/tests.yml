@@ -22,6 +22,12 @@ jobs:
         run: python -m unittest discover -s tests -t . -v
       - name: Real sending through a veth pair (root)
         run: sudo -E env "PATH=$PATH" python -m unittest tests.test_veth -v
+      - name: The disturbance function of Linux (netem), when the runner has it
+        run: |
+          sudo apt-get install -y -q "linux-modules-extra-$(uname -r)" || true
+          sudo modprobe sch_netem || true
+      - name: Real bridge on virtual cables, placement and disturbances (root)
+        run: sudo -E env "PATH=$PATH" python -m unittest tests.test_box -v
   windows:
     runs-on: windows-latest   # parsing, limits, dry run, CLI; Npcap sending is tested in the rig
     steps:

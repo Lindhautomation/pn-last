@@ -1,6 +1,6 @@
-// Browser test of the web page (phase 2). Starts `pnlast serve --simulate`, then clicks:
-// scenario list, quick test, Start (wrong and right network name), live view, STOP button,
-// logs. Usage: node tests/ui_test.js  (needs Playwright + Chromium). Prints ALL OK or FEL.
+// Browser test of the web page. Starts `pnlast serve --simulate --bridge` (a box without hardware),
+// then clicks: the four tabs, placement, a disturbance, the first-day tests, scenario list, net load by
+// hand, Start (wrong and right network name), live view, STOP button, logs. Usage: node tests/ui_test.js  (needs Playwright + Chromium). Prints ALL OK or FEL.
 const { chromium } = require('playwright');
 const { spawn } = require('child_process');
 const path = require('path');
@@ -19,7 +19,8 @@ const ok = (c, m) => { console.log((c ? 'OK  ' : 'FEL ') + m); if (!c) fails++; 
 (async () => {
   const py = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   const srv = spawn(py, ['-m', 'pnlast', 'serve', '--simulate', '--host', '127.0.0.1', '--port', String(PORT),
-                         '--token', TOKEN, '--log-dir', logDir],
+                         '--token', TOKEN, '--log-dir', logDir, '--bridge', 'portA,portB',
+                         '--state-dir', path.join(logDir, 'state')],
                     { cwd: ROOT, stdio: ['ignore', 'inherit', 'inherit'], env: { ...process.env, PYTHONUNBUFFERED: '1' } });
   // wait until the server answers (max 20 s)
   for (let i = 0; i < 100; i++) {
@@ -33,6 +34,58 @@ const ok = (c, m) => { console.log((c ? 'OK  ' : 'FEL ') + m); if (!c) fails++; 
   page.on('pageerror', e => errors.push(String(e)));
   try {
     await page.goto(`http://127.0.0.1:${PORT}/?token=${TOKEN}`);
+    const tab = async name => { await page.click(`#tabs button[data-go="${name}"]`); };
+    const text = sel => page.textContent(sel);
+    // the four tabs, in Josef's order
+    ok((await page.locator('#tabs button').allTextContents()).join(',') === 'Trafik,Scenarier,Hälsa,Logg', 'four tabs: Trafik, Scenarier, Hälsa, Logg');
+    await page.waitForFunction(() => document.querySelector('#placeChip').textContent.includes('Where is the box'));
+    ok(await page.locator('#dist').isVisible() && !(await page.locator('#scen').isVisible()), 'Trafik is the first tab');
+
+    // no disturbance before the placement is confirmed
+    await page.click('#distBtn');
+    await page.waitForFunction(() => document.querySelector('#distMsg').textContent.includes('where the box is connected'));
+    ok(true, 'disturbance refused before the placement is confirmed');
+
+    // Hälsa: the box, placement, first-day tests
+    await page.click('#placeChip');
+    await page.waitForFunction(() => document.querySelector('#healthBody').textContent.includes('No problems found'));
+    ok((await text('#heardA')).includes('192.168.1.3') && (await text('#heardB')).includes('et200sp'), 'Hälsa shows the neighbours the box hears');
+    await page.selectOption('#mTap', 'after_box');
+    await page.click('#placeHeard');
+    await page.waitForFunction(() => document.querySelector('#placeChip').textContent.includes('between 192.168.1.3'));
+    ok((await text('#placeNow')).includes('between 192.168.1.3 (plc-1, port-002) and 192.168.1.10 (et200sp, port-001)'), 'placement confirmed and shown in the top bar');
+    await page.click('#firstTable button[data-test="drop"]');
+    await page.waitForFunction(() => document.querySelector('#firstMsg').textContent.includes('bench loop'));
+    ok(true, 'first-day test refused until the bench loop is confirmed');
+    await page.check('#benchOk');
+    for (const t of ['bridge', 'transparent', 'lldp', 'netem', 'drop', 'break', 'jitter']) {
+      await page.click(`#firstTable button[data-test="${t}"]`);
+      await page.waitForFunction(id => { const b = document.querySelector(`#firstTable button[data-test="${id}"]`); return b && !b.disabled && b.closest('tr').querySelector('.pill.yes'); }, t, { timeout: 8000 });
+    }
+    ok((await page.locator('#firstTable .pill.yes').count()) === 7, 'seven first-day tests run from buttons, all yes (simulated box)');
+    await page.screenshot({ path: path.join(shots, 'halsa.png'), fullPage: true });
+
+    // Trafik: a silent break with the three knobs, stopped with the same button
+    await tab('trafik');
+    await page.click('#faultCards [data-fault="break"]');
+    ok(await page.locator('#dEveryRow').isVisible(), 'HUR OFTA is shown for the silent break');
+    await page.fill('#dLevel', '300'); await page.fill('#dEvery', '2'); await page.fill('#dTime', '60');
+    await page.selectOption('#dDir', 'to_devices');
+    await page.click('#distBtn');
+    await page.waitForFunction(() => document.querySelector('#distBtn').textContent === 'STOP');
+    ok((await text('#distNow')).includes('silent break of 300 ms every 2 s, towards the devices'), 'disturbance running: ' + await text('#distNow'));
+    ok(await page.locator('#dstate').isVisible(), 'DISTURBING shown in the top bar');
+    await page.screenshot({ path: path.join(shots, 'trafik-disturbing.png'), fullPage: true });
+    await page.waitForTimeout(3000);
+    ok((await text('#distBtn')) === 'STOP', 'heartbeat keeps the disturbance going past the dead-man time');
+    await page.click('#stopBtn');
+    await page.waitForFunction(() => document.querySelector('#distBtn').textContent === 'START', null, { timeout: 3000 });
+    ok((await text('#distNow')).includes('stopped'), 'the red STOP ends the disturbance');
+    await tab('logg');
+    await page.waitForFunction(() => [...document.querySelectorAll('#logTable a')].some(a => a.textContent.includes('storning-break')));
+    ok(true, 'the disturbance has a step log under Logg');
+
+    await tab('scenarier');
     await page.waitForSelector('#scenTable tr.click');
     ok((await page.locator('#scenTable tr.click').count()) >= 6, 'scenario list shows the scenarios');
     await page.waitForFunction(() => document.querySelector('#state').textContent === 'IDLE');
@@ -50,7 +103,8 @@ const ok = (c, m) => { console.log((c ? 'OK  ' : 'FEL ') + m); if (!c) fails++; 
     ok(true, 'ARP scenario: refused, then OK with --allow-high');
     await page.uncheck('#allowHigh');
 
-    // quick test
+    // net load by hand (Trafik)
+    await tab('trafik');
     await page.selectOption('#qModule', 'dcp_identify');
     await page.fill('#qRate', '40');
     await page.selectOption('#qRateKind', 'rate_fps');
@@ -78,11 +132,13 @@ const ok = (c, m) => { console.log((c ? 'OK  ' : 'FEL ') + m); if (!c) fails++; 
     await page.waitForFunction(() => document.querySelector('#state').textContent === 'IDLE', null, { timeout: 3000 });
     await page.waitForFunction(() => document.querySelector('#lastRun').textContent.includes('stopped'));
     ok(true, 'STOP stops the run');
-    await page.waitForFunction(() => document.querySelectorAll('#logTable a').length >= 2, null, { timeout: 5000 });
+    await tab('logg');
+    await page.waitForFunction(() => document.querySelectorAll('#logTable a').length >= 3, null, { timeout: 5000 });
     ok(true, 'logs listed');
     await page.screenshot({ path: path.join(shots, 'stopped.png'), fullPage: true });
 
     // Esc stops too
+    await tab('trafik');
     await page.fill('#netName', 'rigg');
     await page.click('#runBtn');
     await page.waitForFunction(() => document.querySelector('#state').textContent === 'RUNNING');
@@ -95,6 +151,15 @@ const ok = (c, m) => { console.log((c ? 'OK  ' : 'FEL ') + m); if (!c) fails++; 
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
     const box = await page.locator('#stopBtn').boundingBox();
     ok(box && box.y >= 0 && box.y < 900, 'STOP stays on screen when scrolled (narrow window)');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    for (const t of ['trafik', 'scenarier', 'halsa', 'logg']) {
+      await tab(t);
+      await page.waitForTimeout(300);
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+      ok(!wide, `phone width: nothing outside the screen on ${t}`);
+      await page.screenshot({ path: path.join(shots, `phone-${t}.png`), fullPage: true });
+    }
     ok(errors.length === 0, 'no page errors ' + errors.join('; '));
   } catch (e) {
     ok(false, 'exception: ' + e.message);

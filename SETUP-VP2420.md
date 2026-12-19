@@ -4,6 +4,44 @@ The box Mattias ordered (10 Dec 2026): Protectli VP2420e, Intel Celeron J6412, f
 2.5G ports, 8 GB DDR4, 128 GB SATA M.2 SSD, Ubuntu Server 22.04 preinstalled, M.2 WiFi kit, AMI BIOS.
 Hardware facts: [Protectli VP2400 hardware overview](https://kb.protectli.com/kb/vp2400-series-hardware-overview/).
 
+
+## Chaos Box: the short way (from version 0.3.0)
+
+From 0.3.0 the box is installed with one prepared script, and everything after that is done from the web
+page. The numbered sections further down are the older, manual way for the load tool alone and are kept
+for reference.
+
+1. Connect screen and keyboard, log in, and connect the WiFi (the control link). The four wired ports
+   stay without address; if the factory network settings (`/etc/netplan/`) give them one, the tab Hälsa
+   says so.
+2. Get the program onto the box (section 4 below: deploy key and `git clone`).
+3. Run the script once:
+
+   ```
+   cd ~/pn-last
+   sudo sh install.sh
+   ```
+
+   It installs what is needed, starts the web page as a service that comes up with the computer, and
+   prints the address of the web page. The script has not been run on the real computer yet (written
+   before it arrived), so read its messages.
+4. Open the address on the laptop or the phone. Tab **Hälsa** shows the bridge and the ports.
+5. Bench loop, nothing else connected: one patch cable from port 3 to port 1, one from port 2 to port 4.
+   Tick "The box is on the bench loop" and press **Run** on each first-day test. Each result is a yes
+   or a no and is saved on the box.
+6. In the rig: port 1 towards the PLC, port 2 towards the devices. Under Hälsa, **Confirm what the box
+   hears** stores where the box sits. Nothing can be started before that, and the box refuses if it has
+   been moved since.
+7. Tab **Trafik**: pick the fault, set NIVÅ, HUR OFTA and TID, press START. The red STOP ends everything.
+
+Ports and what they do (`/etc/chaosbox.conf`): port 1 and 2 are the bridge, port 3 is net load and the
+sender of the bench loop, port 4 the receiver of the bench loop.
+
+Safety built in: the bridge has no address and the box never sends into the bridged link; a disturbance
+ends by itself after its time (at most 15 minutes), on STOP, when the page that started it is closed or
+loses contact for 5 s, and when the program stops or restarts. The bridge itself stays up when the
+program is not running. If the computer loses power the link is broken: there is no bypass relay.
+
 ## How it is cabled
 
 ```

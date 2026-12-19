@@ -22,6 +22,8 @@ from urllib.parse import parse_qs, urlparse
 
 from . import VERSION, adapters as A, facit, guards, ntp
 from . import frames as F
+from .box import Box, BoxError
+from .disturb import Disturber
 from .engine import Engine, Stop, StepLog
 from .modules import KNOWN_PARAMS, MODULES, ScenarioError
 from .scenario import DEFAULT_LIMITS, check_limits, describe, parse, tomllib
@@ -42,7 +44,7 @@ class Controller:
 
     def __init__(self, adapter, scenarios_dir: str, log_dir: str, protect: list[str],
                  simulate: bool = False, allow_ipv4: bool = False, ntp_server: str | None = None,
-                 deadman_s: float = DEFAULT_LIMITS.deadman_s):
+                 deadman_s: float = DEFAULT_LIMITS.deadman_s, box: Box | None = None):
         self.adapter = adapter
         self.scenarios_dir = scenarios_dir
         self.log_dir = log_dir
@@ -60,6 +62,12 @@ class Controller:
         self.current: dict = {}
         self.rates: list[dict] = []
         self.heartbeat = time.monotonic()
+        self.box = box               # the inline part (bridge, placement); None on a pure load tool
+        self.dist = Disturber(box, log_dir) if box else None
+        self.tests = None
+        if box:
+            from .firsttest import FirstTests
+            self.tests = FirstTests(box, self.dist)
         threading.Thread(target=self._deadman_loop, daemon=True).start()
 
     # ------------------------------------------------------------ scenarios
@@ -190,14 +198,40 @@ class Controller:
                 return True
         return False
 
+    def stop_all(self, reason: str) -> dict:
+        """The red button: stops the load, the disturbance and a running first-day test."""
+        out = {"load": self.request_stop(reason), "disturbance": False, "test": False}
+        if self.dist:
+            out["test"] = self.tests.request_stop()
+            out["disturbance"] = self.dist.request_stop(reason)
+        return out
+
+    def start_disturbance(self, body: dict) -> dict:
+        if not self.dist:
+            raise BoxError("this server has no bridge: start it with --bridge")
+        if self.tests.running:
+            raise BoxError("a first-day test is running")
+        self.heartbeat = time.monotonic()
+        return self.dist.start(body)
+
+    def box_view(self) -> dict:
+        if not self.box:
+            return {"present": False}
+        return {"present": True, **self.box.status(), "disturb": self.dist.status(), "first_tests": self.tests.view()}
+
     def beat(self):
         self.heartbeat = time.monotonic()
 
     def _deadman_loop(self):
         while True:
             time.sleep(0.25)
-            if self.state == "running" and time.monotonic() - self.heartbeat > self.deadman_s:
-                self.request_stop(f"dead-man: no heartbeat from the controlling page for {self.deadman_s:g} s")
+            if time.monotonic() - self.heartbeat <= self.deadman_s:
+                continue
+            why = f"dead-man: no heartbeat from the controlling page for {self.deadman_s:g} s"
+            if self.state == "running":
+                self.request_stop(why)
+            if self.dist and self.dist.running and not self.tests.running:
+                self.dist.request_stop(why)
 
     def _on_record(self, rec: dict):
         ev = rec["event"]
@@ -215,7 +249,14 @@ class Controller:
     def status(self, since: int = 0) -> dict:
         cur = dict(self.current) if self.state != "idle" else {}
         rates = self.rates
-        return {"version": VERSION, "state": self.state, "simulate": self.simulate, "now": time.time(),
+        box = None
+        if self.box:
+            d = self.dist.status()
+            pv = self.box.placement_view()
+            box = {"disturbing": d["running"], "disturbance": d["current"], "last_disturbance": d["last"],
+                   "test_running": self.tests.running, "placement_ok": pv["ok"], "placement_text": pv["text"],
+                   "placement_differs": pv["differs"], "placement_stored": bool(pv["stored"])}
+        return {"version": VERSION, "state": self.state, "simulate": self.simulate, "now": time.time(), "box": box,
                 "adapter": ({"name": self.adapter.name, "mac": self.adapter.mac, "ipv4": self.adapter.ipv4,
                              "speed_mbit": self.adapter.speed_mbit} if self.adapter else None),
                 "limits": DEFAULT_LIMITS.__dict__, "deadman_s": self.deadman_s,
@@ -290,6 +331,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"scenarios": ctl.list_scenarios(), "modules": modules_info()})
             if path.startswith("/api/scenarios/"):
                 return self._send(200, {"name": path[15:], "text": ctl.scenario_text(path[15:])})
+            if path == "/api/box":
+                return self._send(200, ctl.box_view())
             if path == "/api/logs":
                 return self._send(200, {"logs": ctl.list_logs()})
             if path.startswith("/api/logs/"):
@@ -319,8 +362,8 @@ class Handler(BaseHTTPRequestHandler):
         ctl = self.ctl
         if path == "/api/stop":   # stop never needs the token: anyone at the page can always stop
             ctl.beat()
-            stopped = ctl.request_stop(f"Stop from {self.client_address[0]}")
-            return self._send(200, {"ok": True, "stopped": stopped, "state": ctl.state})
+            what = ctl.stop_all(f"Stop from {self.client_address[0]}")
+            return self._send(200, {"ok": True, "stopped": any(what.values()), "what": what, "state": ctl.state})
         if not self._authorized(q):
             return self._send(401, {"error": "token missing or wrong"})
         try:
@@ -332,9 +375,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, ctl.validate(body))
             if path == "/api/run":
                 return self._send(200, ctl.start(body))
+            if path == "/api/disturb":
+                return self._send(200, ctl.start_disturbance(body))
+            if path in ("/api/placement", "/api/firsttest") and not ctl.box:
+                raise BoxError("this server has no bridge: start it with --bridge")
+            if path == "/api/placement":
+                if body.get("action") == "clear":
+                    return self._send(200, {"ok": True, "placement": ctl.box.clear_placement()})
+                return self._send(200, {"ok": True, "placement": ctl.box.confirm_placement(body)})
+            if path == "/api/firsttest":
+                return self._send(200, ctl.tests.start(str(body.get("test")), bool(body.get("bench_confirmed"))))
         except Busy as e:
             return self._send(409, {"ok": False, "error": str(e)})
-        except (ScenarioError, ValueError, LookupError, tomllib.TOMLDecodeError, OSError) as e:
+        except (ScenarioError, BoxError, ValueError, LookupError, tomllib.TOMLDecodeError, OSError) as e:
             return self._send(400, {"ok": False, "error": str(e)})
         return self._send(404, {"error": "not found"})
 

@@ -6,6 +6,27 @@ disturbance box: the same mini PC, scenario format and (from phase 2) web page a
 Design: [Net load tool – design proposal](https://claude.ai/artifact/PMF1zaMRq8EabYGkESjt3S).
 Box setup: [SETUP-VP2420.md](SETUP-VP2420.md).
 
+
+## Chaos Box (from 0.3.0)
+
+PN-Last is the start of the Chaos Box: an inline box that disturbs a PROFINET link on purpose, to test the
+diagnosis rules of Profinet-analys. Besides the net load, `pnlast serve --bridge PORT_A,PORT_B` now gives:
+
+- a transparent bridge on two ports, without address, that lets LLDP through (`pnlast/box.py`)
+- the placement: the box hears the LLDP of both neighbours, proposes "between A and B", stores it after
+  confirmation and refuses to start when the neighbours have changed
+- disturbances on the bridged link: deleted frames (%), silent break (ms, how often) and jitter (µs), per
+  direction, with limits, time limit and dead-man (`pnlast/disturb.py`, Linux `netem`)
+- first-day tests on a bench loop, started with buttons and saved as yes or no (`pnlast/firsttest.py`)
+- the web page in four tabs (Trafik, Scenarier, Hälsa, Logg)
+
+`python -m pnlast serve --simulate --bridge a,b` shows the whole page on any computer, with a simulated box.
+Installation on the Protectli: `sudo sh install.sh`, see SETUP-VP2420.md.
+
+Not built yet: exactly N deleted frames in a row (kernel filter), disturbances aimed at one device,
+disturbances as steps in the scenario files with answer keys, the link to Profinet-analys, error frames,
+real link down.
+
 ## What it sends
 
 | Module | Frames | Exercises (Profinet-analys rule) |
