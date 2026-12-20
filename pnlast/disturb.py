@@ -146,7 +146,7 @@ class Tc:
 class Disturber:
     def __init__(self, box: Box, log_dir: str, tc: Tc | None = None, clamp: Clamp | None = None):
         self.box = box
-        self.clamp = clamp or Clamp(box.simulate)
+        self.clamp = clamp or Clamp(box.simulate, state_file=os.path.join(box.state_dir, "clamp-calibration.json"))
         self.log_dir = log_dir
         self.tc = tc or Tc(box.simulate)
         self.lock = threading.Lock()
@@ -191,6 +191,10 @@ class Disturber:
                 raise BoxError("this box cannot make exact frame gaps: " + self.gap_problem)
             if d["fault"] == "shield" and not self.clamp.connected:
                 raise BoxError("the injector clamp is not connected to this box (it comes in step 3)")
+            if d["fault"] == "shield" and self.clamp.calibrating:
+                raise BoxError("the calibration of the injector is running: finish or cancel it first")
+            if d["fault"] == "shield" and not self.clamp.calibrated:
+                raise BoxError("the injector is not calibrated: do the calibration under Hälsa first")
             if check_placement and d["fault"] in ON_LINK:
                 self.box.check_placement()
             base = ""

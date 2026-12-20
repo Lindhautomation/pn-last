@@ -282,6 +282,9 @@ class Controller:
         if self.dist:
             out["test"] = self.tests.request_stop()
             out["disturbance"] = self.dist.request_stop(reason)
+            if self.dist.clamp.calibrating:
+                self.dist.clamp.off()
+                out["calibration"] = True
         return out
 
     def start_disturbance(self, body: dict) -> dict:
@@ -291,6 +294,22 @@ class Controller:
             raise BoxError("a first-day test is running")
         self.heartbeat = time.monotonic()
         return self.dist.start(body)
+
+    def calibrate(self, body: dict) -> dict:
+        """The guided calibration of the injector's current sensor: begin, next (with the measured mA), cancel."""
+        if not self.dist:
+            raise BoxError("this server has no bridge: start it with --bridge")
+        c, action = self.dist.clamp, str(body.get("action"))
+        if action == "cancel":
+            return {"ok": True, "clamp": c.cal_cancel()}
+        if self.dist.running or self.tests.running or self.state != "idle":
+            raise BoxError("something is running: stop it before the calibration")
+        self.heartbeat = time.monotonic()
+        if action == "begin":
+            return {"ok": True, "clamp": c.cal_begin()}
+        if action == "next":
+            return {"ok": True, "clamp": c.cal_next(body.get("ref_ma"))}
+        raise BoxError("unknown action")
 
     def box_view(self) -> dict:
         if not self.box:
@@ -310,6 +329,8 @@ class Controller:
                 self.request_stop(why)
             if self.dist and self.dist.running and not self.tests.running:
                 self.dist.request_stop(why)
+            if self.dist and self.dist.clamp.calibrating and self.dist.clamp.cal.get("step") == "measure":
+                self.dist.clamp.off()      # nobody at the page: the injector does not stay on
 
     def _on_record(self, rec: dict):
         ev = rec["event"]
@@ -466,6 +487,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, ctl.box_moved())
             if path == "/api/disturb":
                 return self._send(200, ctl.start_disturbance(body))
+            if path == "/api/clamp/calibrate":
+                return self._send(200, ctl.calibrate(body))
             if path in ("/api/placement", "/api/firsttest") and not ctl.box:
                 raise BoxError("this server has no bridge: start it with --bridge")
             if path == "/api/placement":

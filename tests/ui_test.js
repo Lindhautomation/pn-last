@@ -174,6 +174,32 @@ const ok = (c, m) => { console.log((c ? 'OK  ' : 'FEL ') + m); if (!c) fails++; 
     await page.click('#stopBtn');
     await page.waitForFunction(() => document.querySelector('#state').textContent === 'IDLE', null, { timeout: 4000 });
 
+    // guided calibration of the injector's current sensor (Hälsa)
+    await tab('halsa');
+    await page.waitForSelector('#calBegin');
+    ok((await text('#calNow')).includes('Calibrated'), 'simulated injector starts calibrated');
+    await page.click('#calBegin');
+    await page.waitForFunction(() => document.querySelector('#calStep').textContent.includes('build the test loop'));
+    await page.click('#calNext');
+    for (let i = 0; i < 3; i++) {
+      await page.waitForFunction(n => document.querySelector('#calStep').textContent.includes(`level ${n} of 3`), i + 1);
+      if (i === 0) {
+        await page.click('#calNext');
+        await page.waitForFunction(() => document.querySelector('#calMsg').textContent.includes('type the current'));
+        ok(true, 'calibration: a level is not passed without a typed value');
+      }
+      await page.waitForTimeout(1500);
+      const ref = await text('#calSim');
+      await page.fill('#calRef', ref);
+      if (i === 1) await page.screenshot({ path: path.join(shots, 'calibration.png'), fullPage: true });
+      await page.click('#calNext');
+    }
+    await page.waitForFunction(() => document.querySelector('#calStep').textContent.includes('the factor is stored'), null, { timeout: 5000 });
+    await page.waitForFunction(() => document.querySelector('#calNow').textContent.includes('the three levels agree'));
+    ok(true, 'calibration: three levels, factor stored: ' + (await text('#calNow')));
+    await page.click('#calClose');
+    await page.waitForSelector('#calBegin');
+
     // Esc stops too
     await tab('trafik');
     await page.fill('#netName', 'rigg');
@@ -199,7 +225,7 @@ const ok = (c, m) => { console.log((c ? 'OK  ' : 'FEL ') + m); if (!c) fails++; 
     }
     ok(errors.length === 0, 'no page errors ' + errors.join('; '));
   } catch (e) {
-    ok(false, 'exception: ' + e.message);
+    ok(false, 'exception: ' + e.message + ' // ' + (await page.textContent('#calStep').catch(() => '')) + ' // ' + (await page.textContent('#calMsg').catch(() => '')));
   } finally {
     await browser.close();
     srv.kill();
