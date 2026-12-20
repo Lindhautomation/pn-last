@@ -440,6 +440,14 @@ class Handler(BaseHTTPRequestHandler):
         path = u.path
         ctl = self.ctl
         if path == "/api/stop":   # stop never needs the token: anyone at the page can always stop
+            # Read what was sent first. A connection closed with unread data is reset on Windows,
+            # and the answer is then lost on the way (seen in the Windows tests, 20 Dec 2026).
+            try:
+                n = min(int(self.headers.get("Content-Length") or 0), 256 * 1024)
+                if n > 0:
+                    self.rfile.read(n)
+            except (ValueError, OSError):
+                pass
             ctl.beat()
             what = ctl.stop_all(f"Stop from {self.client_address[0]}")
             return self._send(200, {"ok": True, "stopped": any(what.values()), "what": what, "state": ctl.state})
