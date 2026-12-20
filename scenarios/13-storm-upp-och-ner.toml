@@ -1,0 +1,52 @@
+# Chaos Box scenario 13: rig test 14 of 14 Dec 2026, "storm, then lowered to just above yellow".
+# ARP broadcast from the load port (port 3 into a switch port, see the connection picture 2),
+# from the tool's own MAC. Expected by the analyzer (0.2.78): no storm at 300/s; yellow while only
+# the INspektor alarms; red when the switch ports see the load; after lowering to just above the
+# yellow limit it stays red, with the current lower value in the text, until resolved and moved
+# to History.
+# PROPOSALS by Claude for Mattias to correct: the steps 300, 1500, 8000 and back to 1500 per second.
+# 8000 small frames per second is about 5.4 % of 100 Mbit/s, just above the switch-side storm
+# limit of 5 %. Whether that is enough for red on the rig is what the run shows.
+# Needs --allow-high (on the web page: the box "allow high"): ARP above 1000 per second, steps longer than 60 s.
+# Answer key: NOT set yet. The expect lines are added together with Mattias after the first rig run.
+name = "Storm (ARP): upp till rott och ner till strax over gult"
+network = "rigg"
+reference_link_mbit = 100
+
+[[step]]
+name = "fore (ostord)"
+module = "pause"
+hold_s = 60
+
+[[step]]
+name = "300/s (under gult)"
+module = "arp"
+target_ip = "192.168.1.254"
+rate_fps = 300
+hold_s = 120
+
+[[step]]
+name = "1500/s (over gult)"
+module = "arp"
+target_ip = "192.168.1.254"
+rate_fps = 1500
+hold_s = 180
+
+[[step]]
+name = "8000/s (switcharna ser lasten)"
+module = "arp"
+target_ip = "192.168.1.254"
+rate_fps = 8000
+hold_s = 180
+
+[[step]]
+name = "ner till 1500/s (ska ligga kvar rott)"
+module = "arp"
+target_ip = "192.168.1.254"
+rate_fps = 1500
+hold_s = 180
+
+[[step]]
+name = "efter"
+module = "pause"
+hold_s = 180
