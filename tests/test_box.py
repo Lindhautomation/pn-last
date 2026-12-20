@@ -239,7 +239,7 @@ class SimulatedBox(unittest.TestCase):
         code, j = self.call("/api/disturb", {"fault": "shield", "level": 40, "time_s": 20})
         self.assertTrue(j.get("ok"), j)
         clamp = self.ctl.dist.clamp
-        self.assertTrue(self.wait(lambda: abs(clamp.measured_ma - 40) < 4, 10), clamp.status())
+        self.assertTrue(self.wait(lambda: self.ctl.beat() or abs(clamp.measured_ma - 40) < 4, 10), (clamp.status(), self.ctl.dist.last))
         self.assertTrue(clamp.backend.relay_closed)
         self.assertLessEqual(clamp.measured_ma, 40 * 1.3)
         self.call("/api/stop", {})
@@ -254,6 +254,30 @@ class SimulatedBox(unittest.TestCase):
         self.assertIn("no current", self.ctl.dist.last["reason"])
         self.assertFalse(clamp.backend.relay_closed)
         clamp.backend.open_circuit = False
+
+    def test_clamp_strong_loop_and_dead_sensor(self):
+        """The two fixes of 20 Dec: a strong clamp does not overshoot a low level, a dead sensor stops early."""
+        from pnlast.clamp import Clamp, SimBackend, NO_SIGNAL_DRIVE
+        for full in (60.0, 250.0, 1000.0, 3000.0):
+            c = Clamp(backend=SimBackend(ma_at_full=full))
+            c.start(30)
+            self.assertTrue(self.wait(lambda: abs(c.measured_ma - 30) < 3, 10), (full, c.status()))
+            time.sleep(1.0)
+            self.assertEqual(c.problem, "", full)
+            self.assertTrue(c.on, full)
+            self.assertLessEqual(c.backend.max_ma, 30 * 1.3 + 5, full)
+            c.off()
+            self.assertFalse(c.backend.relay_closed)
+        b = SimBackend(ma_at_full=1000.0)
+        b.sensor_dead = True
+        c = Clamp(backend=b)
+        t0 = time.monotonic()
+        c.start(30)
+        self.assertTrue(self.wait(lambda: not c.on, 10), c.status())
+        self.assertLess(time.monotonic() - t0, 6)
+        self.assertIn("no current read", c.problem)
+        self.assertFalse(b.relay_closed)
+        self.assertLessEqual(b.max_ma, (NO_SIGNAL_DRIVE + 0.011) * 1000.0)
 
     def test_no_injector_on_a_real_box(self):
         from pnlast.clamp import Clamp

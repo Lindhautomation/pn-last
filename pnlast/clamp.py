@@ -6,7 +6,7 @@ measured value, a slow loop that holds the level, and the relay as hard stop. Un
 are built in, the only backend is the simulated one, and a real box says "injector not connected".
 
 A backend is the hardware side: the relay in the 12 V feed (open at rest), the signal level to
-the amplifier (0..1) and the current read back from the sensor on the return wire. The real
+the amplifier (0..1) and the current read back from the sensor around the PROFINET cable. The real
 backend (USB relay + USB audio adapter) is written when the parts are here and measured.
 """
 from __future__ import annotations
@@ -20,6 +20,14 @@ HOLD_PERIOD_S = 0.2        # the loop adjusts this often
 RAMP_S = 2.0               # the level is reached in about this time, never in one jump
 OVER_FACTOR = 1.3          # measured current this much above the asked level: hard stop
 NO_CURRENT_S = 3.0         # full drive and still no current for this long: hard stop (open circuit)
+STEP_UP_MAX = HOLD_PERIOD_S / RAMP_S * 0.5   # the drive never rises more than this in one step (0.05)
+STEP_DOWN_MAX = 0.2        # ... and never falls more than this
+# Added 20 Dec 2026 (Mattias: "build them"). The loop first feels its way with small steps, works out
+# how many mA the clamp gives per unit of drive, and then sizes its steps in mA, so a strong clamp
+# cannot overshoot a low level. And a sensor that reads nothing stops the loop early, not at full drive.
+PROBE_STEP = 0.01          # step while no current is read yet
+NO_SIGNAL_MA = 1.0         # below this the sensor is taken to read nothing (proposal, set on the bench)
+NO_SIGNAL_DRIVE = 0.2      # this much drive and still nothing read: hard stop
 
 
 class SimBackend:
@@ -32,6 +40,8 @@ class SimBackend:
         self.drive = 0.0
         self._ma = 0.0
         self.open_circuit = False     # tests set this: no current whatever the drive
+        self.sensor_dead = False      # tests set this: the current flows but the sensor reads nothing
+        self.max_ma = 0.0             # the highest current that really flowed
 
     def relay(self, closed: bool) -> None:
         self.relay_closed = closed
@@ -44,7 +54,8 @@ class SimBackend:
     def read_ma(self) -> float:
         target = 0.0 if (self.open_circuit or not self.relay_closed) else self.drive * self.ma_at_full
         self._ma += (target - self._ma) * 0.6
-        return self._ma
+        self.max_ma = max(self.max_ma, self._ma)
+        return 0.0 if self.sensor_dead else self._ma
 
 
 class Clamp:
@@ -81,16 +92,26 @@ class Clamp:
 
     def _hold(self) -> None:
         """Slow loop: raise or lower the drive until the measured current is the asked one."""
-        drive, t_full = 0.0, None
-        step_up = HOLD_PERIOD_S / RAMP_S * 0.5
+        drive, t_full, gain = 0.0, None, 0.0     # gain = mA per unit of drive, 0 until a current is read
         try:
             while not self._stop.wait(HOLD_PERIOD_S):
                 ma = self.measured_ma = self.backend.read_ma()
                 if ma > self.set_ma * OVER_FACTOR + 5:
                     self.problem = f"measured {ma:.0f} mA, far above the asked {self.set_ma:.0f} mA: stopped"
                     return
-                err = (self.set_ma - ma) / max(self.set_ma, 1.0)
-                drive = min(1.0, max(0.0, drive + max(-0.2, min(step_up, err * 0.1))))
+                if drive > 0 and ma >= NO_SIGNAL_MA:
+                    gain = max(gain, ma / drive)
+                if not gain:
+                    if drive >= NO_SIGNAL_DRIVE:
+                        self.problem = (f"no current read at {drive * 100:.0f} % drive: sensor not connected, "
+                                        "open circuit or clamp not closed. Stopped")
+                        return
+                    drive = min(1.0, drive + PROBE_STEP)
+                else:
+                    # at most a tenth of the asked level per step, so the level is reached in about RAMP_S
+                    up = min(STEP_UP_MAX, 0.1 * self.set_ma / gain)
+                    step = 0.5 * (self.set_ma - ma) / gain
+                    drive = min(1.0, max(0.0, drive + max(-STEP_DOWN_MAX, min(up, step))))
                 self.backend.set_drive(drive)
                 if drive >= 1.0 and ma < self.set_ma * 0.5:
                     t_full = t_full or time.monotonic()
