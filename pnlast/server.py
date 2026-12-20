@@ -45,7 +45,7 @@ class Controller:
 
     def __init__(self, adapter, scenarios_dir: str, log_dir: str, protect: list[str],
                  simulate: bool = False, allow_ipv4: bool = False, ntp_server: str | None = None,
-                 deadman_s: float = DEFAULT_LIMITS.deadman_s, box: Box | None = None):
+                 deadman_s: float = DEFAULT_LIMITS.deadman_s, box: Box | None = None, system=None):
         self.adapter = adapter
         self.scenarios_dir = scenarios_dir
         self.log_dir = log_dir
@@ -63,6 +63,9 @@ class Controller:
         self.current: dict = {}
         self.rates: list[dict] = []
         self.heartbeat = time.monotonic()
+        self.system = system         # ports, clock, restart, update (see system.py); None on a pure load tool
+        if system and system.time_server and not ntp_server:
+            self.ntp_server = system.time_server
         self.box = box               # the inline part (bridge, placement); None on a pure load tool
         self.dist = Disturber(box, log_dir) if box else None
         self.tests = None
@@ -295,6 +298,47 @@ class Controller:
         self.heartbeat = time.monotonic()
         return self.dist.start(body)
 
+    # ------------------------------------------------------------ the box itself (system.py)
+    def _sys(self):
+        if not self.system:
+            raise BoxError("this server has no system functions")
+        return self.system
+
+    def _idle_or_refuse(self, what: str) -> None:
+        if self.state != "idle" or (self.dist and (self.dist.running or self.dist.clamp.calibrating)) \
+                or (self.tests and self.tests.running):
+            raise BoxError(f"something is running: stop it before {what}")
+
+    def system_call(self, path: str, body: dict) -> dict:
+        s = self._sys()
+        if path == "/api/system/clock":
+            r = s.clock_check() if body.get("action") == "check" else s.set_time_server(body.get("server"))
+            self.ntp_server = s.time_server or None     # the step logs then carry the same clock check
+            return {"ok": True, "clock": r}
+        if path == "/api/system/ports":
+            self._idle_or_refuse("the ports are changed")
+            return s.set_ports(body)
+        if path == "/api/system/power":
+            if body.get("action") not in ("restart", "shutdown"):
+                raise BoxError("unknown action")
+            self.stop_all("restart or shut down from the page")     # the link is left clean first
+            if self.dist:
+                self.dist.join(5)
+                self.dist.clear_all()
+            return s.power(body["action"])
+        if path == "/api/update/install":
+            self._idle_or_refuse("a new version is installed")
+            return s.update_install()
+        if path == "/api/update/rollback":
+            self._idle_or_refuse("the earlier version is taken back")
+            return s.update_rollback()
+        if path == "/api/update/discard":
+            return s.update_discard()
+        raise LookupError("not found")
+
+    def diagnostics(self) -> tuple[str, bytes]:
+        return self._sys().diagnostics({"status": self.status(), "box": self.box_view(), "logs": self.list_logs()})
+
     def calibrate(self, body: dict) -> dict:
         """The guided calibration of the injector's current sensor: begin, next (with the measured mA), cancel."""
         if not self.dist:
@@ -433,6 +477,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"name": path[15:], "text": ctl.scenario_text(path[15:])})
             if path == "/api/box":
                 return self._send(200, ctl.box_view())
+            if path == "/api/system":
+                return self._send(200, {"present": bool(ctl.system), **(ctl.system.view() if ctl.system else {})})
+            if path == "/api/system/diagnostics":
+                name, data = ctl.diagnostics()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if path == "/api/logs":
                 return self._send(200, {"logs": ctl.list_logs()})
             if path.startswith("/api/logs/"):
@@ -451,7 +506,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(data)
                 return
-        except (ScenarioError, OSError) as e:
+        except (ScenarioError, BoxError, OSError) as e:
             return self._send(404, {"error": str(e)})
         return self._send(404, {"error": "not found"})
 
@@ -475,7 +530,18 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authorized(q):
             return self._send(401, {"error": "token missing or wrong"})
         try:
+            if path == "/api/update/upload":      # the zip file itself, not JSON
+                from .system import UPDATE_MAX_BYTES
+                n = int(self.headers.get("Content-Length") or 0)
+                if n <= 0 or n > UPDATE_MAX_BYTES:
+                    if n > 0:
+                        self.close_connection = True
+                    raise BoxError("choose the zip file of a Chaos Box version")
+                data = self.rfile.read(n)
+                return self._send(200, {"ok": True, "staged": ctl._sys().update_upload(data)})
             body = self._body()
+            if path.startswith(("/api/system/", "/api/update/")):
+                return self._send(200, ctl.system_call(path, body))
             if path == "/api/heartbeat":
                 ctl.beat()
                 return self._send(200, {"ok": True, "state": ctl.state})
