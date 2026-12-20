@@ -202,8 +202,13 @@ def cmd_serve(args) -> int:
             print(f"BRIDGE FAILED: {e}", file=sys.stderr)
             return 2
         box.start_listening()
+    system = None
+    if box:
+        from .system import System
+        system = System(args.state_dir, args.simulate, args.conf, args.install_dir,
+                        sim_ports=[ports[0], ports[1], "portC", "portD"])
     ctl = Controller(adapter, args.scenarios, args.log_dir, list(args.protect or []), args.simulate,
-                     args.allow_ipv4, args.ntp, box=box)
+                     args.allow_ipv4, args.ntp, box=box, system=system)
     srv = make_server(ctl, args.host, args.port, token)
     host = _socket.gethostname()
     print(f"PN-Last {VERSION} web page:  http://{host}.local:{args.port}/" + (f"?token={token}" if token else ""))
@@ -277,6 +282,8 @@ def main(argv=None) -> int:
     s.add_argument("--test-ports", metavar="SEND,RECV",
                    help="two spare ports for the bench loop of the first-day tests (e.g. enp3s0,enp4s0)")
     s.add_argument("--state-dir", default="chaosbox-state", help="where the placement and test results are kept")
+    s.add_argument("--conf", help="settings file of the installed service (the page changes the port roles in it)")
+    s.add_argument("--install-dir", help="folder of the installed versions (the page puts new versions there)")
     s.set_defaults(fn=cmd_serve)
     args = p.parse_args(argv)
     return args.fn(args)

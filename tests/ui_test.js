@@ -17,11 +17,22 @@ let fails = 0;
 const ok = (c, m) => { console.log((c ? 'OK  ' : 'FEL ') + m); if (!c) fails++; };
 
 (async () => {
+  // an installed box in a folder: one version that "runs", and a zip of a newer one to upload
+  const installDir = path.join(logDir, 'opt');
+  fs.mkdirSync(path.join(installDir, 'versions', '0.0.1-installed'), { recursive: true });
+  fs.writeFileSync(path.join(installDir, 'current'), '0.0.1-installed\n');
+  const newZip = path.join(logDir, 'chaos-box-9.9.9.zip');
   const py = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   const srv = spawn(py, ['-m', 'pnlast', 'serve', '--simulate', '--host', '127.0.0.1', '--port', String(PORT),
                          '--token', TOKEN, '--log-dir', logDir, '--bridge', 'portA,portB',
-                         '--state-dir', path.join(logDir, 'state')],
+                         '--state-dir', path.join(logDir, 'state'), '--install-dir', installDir],
                     { cwd: ROOT, stdio: ['ignore', 'inherit', 'inherit'], env: { ...process.env, PYTHONUNBUFFERED: '1' } });
+  require('child_process').execFileSync(py, ['-c', `
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    for n, t in (("pnlast/__init__.py", 'VERSION = "9.9.9"\\n'), ("pnlast/__main__.py", "pass\\n"), ("pnlast/server.py", "pass\\n"), ("pnlast/web/index.html", "<html></html>")):
+        z.writestr("chaos-box-9.9.9/" + n, t)
+`, newZip]);
   // wait until the server answers (max 20 s)
   for (let i = 0; i < 100; i++) {
     try { const r = await fetch(`http://127.0.0.1:${PORT}/`); if (r.ok) break; } catch (e) { /* not up yet */ }
@@ -174,8 +185,54 @@ const ok = (c, m) => { console.log((c ? 'OK  ' : 'FEL ') + m); if (!c) fails++; 
     await page.click('#stopBtn');
     await page.waitForFunction(() => document.querySelector('#state').textContent === 'IDLE', null, { timeout: 4000 });
 
-    // guided calibration of the injector's current sensor (Hälsa)
+    // the box itself (Hälsa): ports, clock, new version, restart, diagnostics
     await tab('halsa');
+    page.on('dialog', d => d.accept());
+    await page.waitForFunction(() => document.querySelectorAll('#portTable select').length === 4);
+    ok((await page.inputValue('#portTable select[data-port="portA"]')) === 'PORT_PLC', 'ports: the four sockets and their use are shown');
+    await page.selectOption('#portTable select[data-port="portC"]', 'PORT_PLC');
+    await page.click('#portSave');
+    await page.waitForFunction(() => document.querySelector('#portMsg').textContent.includes('same use'));
+    ok(true, 'ports: two sockets cannot have the same use');
+    await page.selectOption('#portTable select[data-port="portA"]', 'PORT_LOAD');
+    await page.click('#portSave');
+    await page.waitForFunction(() => document.querySelector('#portMsg').textContent.includes('restarts now'));
+    await page.waitForFunction(() => document.querySelector('#portTable select[data-port="portC"]').value === 'PORT_PLC');
+    ok(true, 'ports: saved, and the program is told to restart');
+    await page.selectOption('#portTable select[data-port="portC"]', 'PORT_LOAD');
+    await page.selectOption('#portTable select[data-port="portA"]', 'PORT_PLC');
+    await page.click('#portSave');
+    await page.waitForFunction(() => document.querySelector('#portTable select[data-port="portA"]').value === 'PORT_PLC' && document.querySelector('#portMsg').textContent.includes('restarts now'));
+    ok((await text('#clockNow')).includes('No time server'), 'clock: says that it is not checked');
+    await page.fill('#clockServer', 'not a name');
+    await page.click('#clockSave');
+    await page.waitForFunction(() => document.querySelector('#clockMsg').textContent.includes('type the name'));
+    await page.fill('#clockServer', '192.168.1.1');
+    await page.click('#clockSave');
+    await page.waitForFunction(() => document.querySelector('#clockNow').textContent.includes('0.120 s behind'));
+    ok(true, 'clock: ' + (await text('#clockNow')));
+    await page.waitForSelector('#updFile');
+    await page.setInputFiles('#updFile', path.join(ROOT, 'tests', 'ui_test.js'));
+    await page.click('#updUpload');
+    await page.waitForFunction(() => document.querySelector('#updMsg').textContent.includes('not a zip'));
+    ok(true, 'version: a file that is no version is refused');
+    await page.setInputFiles('#updFile', newZip);
+    await page.click('#updUpload');
+    await page.waitForFunction(() => document.querySelector('#updBody').textContent.includes('Uploaded and checked: version 9.9.9'));
+    ok((await text('#updSha')).length === 64, 'version: uploaded, checked and shown with its fingerprint');
+    await page.screenshot({ path: path.join(shots, 'system.png'), fullPage: true });
+    await page.click('#updInstall');
+    await page.waitForFunction(() => document.querySelector('#updNow').textContent.includes('kept from before: 0.0.1-installed'));
+    ok(fs.readFileSync(path.join(installDir, 'current'), 'utf8').startsWith('9.9.9-'), 'version: installed, the one before is kept');
+    await page.click('#updBack');
+    await page.waitForFunction(() => document.querySelector('#updNow').textContent.includes('kept from before: 9.9.9-'));
+    ok(fs.readFileSync(path.join(installDir, 'current'), 'utf8').trim() === '0.0.1-installed', 'version: going back works');
+    await page.click('#pwRestart');
+    await page.waitForFunction(() => document.querySelector('#pwMsg').textContent.includes('restarts now'));
+    const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#diagBtn')]);
+    ok(/^chaosbox-diagnostics-.*\.zip$/.test(dl.suggestedFilename()), 'diagnostics downloaded: ' + dl.suggestedFilename());
+
+    // guided calibration of the injector's current sensor (Hälsa)
     await page.waitForSelector('#calBegin');
     ok((await text('#calNow')).includes('Calibrated'), 'simulated injector starts calibrated');
     await page.click('#calBegin');

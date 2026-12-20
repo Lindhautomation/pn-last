@@ -8,7 +8,7 @@
 # done from the web page.
 #
 # It changes nothing in the network settings of the control link (WiFi). The four wired
-# ports are used like this, and can be changed in /etc/chaosbox.conf afterwards:
+# ports are used like this, and can be changed on the web page (Hälsa, Ports) afterwards:
 #     port 1 and 2: the inline bridge (1 towards the PLC, 2 towards the devices), no address
 #     port 3:       net load, and sender of the bench loop
 #     port 4:       receiver of the bench loop
@@ -53,8 +53,43 @@ for p in "$PORT_PLC" "$PORT_DEVICES" "$PORT_LOAD" "$PORT_TEST_RECV"; do
     [ -d "/sys/class/net/$p" ] || { echo "Port '$p' in $CONF does not exist."; exit 1; }
 done
 
-echo "3/4 The service ..."
-mkdir -p /var/lib/chaosbox/logs /var/lib/chaosbox/state
+echo "3/4 The program and the service ..."
+# The program is copied to $ROOT/versions/<name>, and the text file "current" names the one that runs.
+# A new version put in from the web page lands beside it; the one before is kept (see pnlast/system.py).
+ROOT=/opt/chaosbox
+VER=$(sed -n 's/^VERSION *= *"\(.*\)"/\1/p' "$HERE/pnlast/__init__.py")
+NAME="$VER-installed"
+mkdir -p "$ROOT/versions" /var/lib/chaosbox/logs /var/lib/chaosbox/state
+rm -rf "$ROOT/versions/$NAME"
+mkdir "$ROOT/versions/$NAME"
+cp -r "$HERE/pnlast" "$HERE/scenarios" "$HERE/pyproject.toml" "$HERE/README.md" "$ROOT/versions/$NAME/"
+find "$ROOT/versions/$NAME" -name __pycache__ -prune -exec rm -rf {} +
+if [ -f "$ROOT/current" ] && [ "$(cat "$ROOT/current")" != "$NAME" ]; then cp "$ROOT/current" "$ROOT/previous"; fi
+echo "$NAME" > "$ROOT/current"
+rm -f "$ROOT/pending" "$ROOT/failed"
+cat > "$ROOT/start.sh" <<'STARTEOF'
+#!/bin/sh
+# Starts the current version. A new version that has failed to start twice is taken back
+# to the one before it, so a bad update can never leave the box without its web page.
+D=${CHAOSBOX_ROOT:-/opt/chaosbox}
+cur=$(cat "$D/current")
+if [ -f "$D/pending" ]; then
+    n=$(( $(cat "$D/pending" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$D/pending"
+    if [ "$n" -gt 2 ] && [ -f "$D/previous" ] && [ -d "$D/versions/$(cat "$D/previous")" ]; then
+        echo "$cur" > "$D/failed"
+        cur=$(cat "$D/previous")
+        echo "$cur" > "$D/current"
+        rm -f "$D/pending" "$D/previous"
+    fi
+fi
+cd "$D/versions/$cur" || exit 1
+exec /usr/bin/python3 -m pnlast serve --bridge "${PORT_PLC},${PORT_DEVICES}" --adapter "${PORT_LOAD}" \
+    --test-ports "${PORT_LOAD},${PORT_TEST_RECV}" --token "${TOKEN}" --port "${PORT}" \
+    --log-dir /var/lib/chaosbox/logs --state-dir /var/lib/chaosbox/state \
+    --conf /etc/chaosbox.conf --install-dir "$D"
+STARTEOF
+chmod 755 "$ROOT/start.sh"
 cat > "$UNIT" <<UNITEOF
 [Unit]
 Description=Chaos Box web page, bridge and disturbances
@@ -62,10 +97,10 @@ After=network.target
 
 [Service]
 EnvironmentFile=$CONF
-WorkingDirectory=$HERE
+Environment=CHAOSBOX_MANAGED=1
 # the test ports must be up and without address before the program starts
 ExecStartPre=/bin/sh -c 'for p in \${PORT_LOAD} \${PORT_TEST_RECV}; do ip addr flush dev \$\$p; ip link set \$\$p up; done'
-ExecStart=/usr/bin/python3 -m pnlast serve --bridge \${PORT_PLC},\${PORT_DEVICES} --adapter \${PORT_LOAD} --test-ports \${PORT_LOAD},\${PORT_TEST_RECV} --token \${TOKEN} --port \${PORT} --log-dir /var/lib/chaosbox/logs --state-dir /var/lib/chaosbox/state
+ExecStart=/bin/sh $ROOT/start.sh
 # whatever happens to the program, no disturbance may stay on the link
 ExecStopPost=/bin/sh -c 'for p in \${PORT_PLC} \${PORT_DEVICES}; do tc qdisc del dev \$\$p root 2>/dev/null; tc qdisc del dev \$\$p clsact 2>/dev/null; done; true'
 Restart=always

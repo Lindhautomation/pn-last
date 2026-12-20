@@ -79,6 +79,8 @@
   @media (max-width:700px) { .two { grid-template-columns:minmax(0,1fr); } }
   .side { border:1px solid var(--line); border-radius:8px; padding:8px 10px; }
   .side input { width:100%; margin:2px 0 6px; }
+  section.nosys { display:none !important; }
+  .justnow { color:#0a58ca; }
   section { overflow-x:auto; } #firstTable td, #logTable td { overflow-wrap:anywhere; }
   .side label { display:block; } #firstTable button { white-space:nowrap; }
 </style>
@@ -219,6 +221,38 @@
       <button id="placeClear">Clear</button>
     </div>
     <div id="placeMsg" class="msg"></div>
+  </section>
+
+  <section class="wide" id="sysPorts" data-tab="halsa">
+    <h2>Ports</h2>
+    <div class="muted">To find out which socket is which: plug a cable into one socket (or pull it out) and watch the column Link. The row that changes is that socket.</div>
+    <table id="portTable"></table>
+    <div class="row"><button id="portSave" class="go">Save and restart the program</button></div>
+    <div id="portMsg" class="msg"></div>
+  </section>
+
+  <section class="wide" id="sysClock" data-tab="halsa">
+    <h2>Clock</h2>
+    <div id="clockNow" class="msg"></div>
+    <div class="row"><label>Time server <input type="text" id="clockServer" placeholder="192.168.1.1 or pool.ntp.org"></label>
+      <button id="clockSave" class="go">Save and check</button><button id="clockCheck">Check now</button></div>
+    <div class="muted">The box only measures the difference. It never sets its own clock from here. The logs are matched to the analyzer's log by time.</div>
+    <div id="clockMsg" class="msg err"></div>
+  </section>
+
+  <section class="wide" id="sysUpdate" data-tab="halsa">
+    <h2>Version of the program</h2>
+    <div id="updNow" class="msg"></div>
+    <div id="updBody"></div>
+    <div id="updMsg" class="msg"></div>
+  </section>
+
+  <section class="wide" id="sysPower" data-tab="halsa">
+    <h2>Restart and fault finding</h2>
+    <div class="row"><button id="pwRestart">Restart the program</button><button id="pwShutdown">Shut down the box</button>
+      <button id="diagBtn">Download diagnostics</button></div>
+    <div class="muted">Shut down before the power is pulled. To start again, press the power button of the box. Diagnostics is one zip file with the program's own log, the ports and the settings, without the access code. It holds the addresses of the neighbours in the rig.</div>
+    <div id="pwMsg" class="msg"></div>
   </section>
 
   <section class="wide" id="calib" data-tab="halsa">
@@ -448,7 +482,7 @@ function showTab(t) {
   tab = t;
   for (const b of document.querySelectorAll("#tabs button")) b.classList.toggle("on", b.dataset.go === t);
   for (const s of document.querySelectorAll("main > section")) s.style.display = s.dataset.tab.split(" ").includes(t) ? "" : "none";
-  if (t === "halsa") loadBox();
+  if (t === "halsa") { loadBox(); loadSystem(); }
   if (t === "logg") loadLogs();
   if (status) drawChart(status.limits.max_pct);
 }
@@ -534,6 +568,112 @@ function showBoxStatus(b) {
       (d.fault === "shield" ? ` · measured ${Math.round(d.measured_ma || 0)} mA` : d.fault === "gap" ? ` · ${d.breaks} event${d.breaks === 1 ? "" : "s"}` : "")
     : L && L.text ? `Last: ${L.text} · ${L.result}${L.reason ? " (" + L.reason + ")" : ""}` : "";
 }
+
+// ---- the box itself: ports, clock, version, restart (Hälsa)
+let sys = null, portKey = "", updKey = "";
+async function loadSystem() {
+  const j = await api("/api/system");
+  const secs = ["sysPorts", "sysClock", "sysUpdate", "sysPower"];
+  if (j._status !== 200 || !j.present) { for (const id of secs) $(id).classList.add("nosys"); return; }
+  for (const id of secs) $(id).classList.remove("nosys");
+  sys = j;
+  // ports: the table is rebuilt only when the ports themselves change, so a choice being made is not lost
+  const P = j.ports, key = P.ports.map(p => p.name).join() + "|" + P.roles.map(r => r.port).join() + "|" + P.available;
+  if (key !== portKey) {
+    portKey = key;
+    $("portTable").innerHTML = `<tr><th>Socket</th><th>Address (MAC)</th><th>Link</th><th>Used for</th></tr>` + P.ports.map(p =>
+      `<tr data-port="${esc(p.name)}"><td><b>${esc(p.name)}</b></td><td class="muted">${esc(p.mac)}</td><td class="plink"></td>
+       <td><select data-port="${esc(p.name)}" ${P.available ? "" : "disabled"}><option value="">not used</option>${P.roles.map(r =>
+         `<option value="${r.key}" ${r.port === p.name ? "selected" : ""}>${esc(r.title)}</option>`).join("")}</select></td></tr>`).join("");
+    $("portSave").disabled = !P.available;
+    if (!P.available) $("portMsg").textContent = "The port roles cannot be changed here: this program was not installed as the service.";
+  }
+  for (const p of P.ports) {
+    const td = $("portTable").querySelector(`tr[data-port="${CSS.escape(p.name)}"] .plink`);
+    if (td) td.innerHTML = yn(p.link) + (p.speed_mbit ? ` ${p.speed_mbit} Mbit/s` : "") +
+      (p.changed_s != null && p.changed_s < 30 ? ` <b class="justnow">${p.link ? "cable plugged in" : "cable pulled out"} ${Math.round(p.changed_s)} s ago</b>` : "");
+  }
+  // clock
+  const c = j.clock, L = c.last;
+  if (document.activeElement !== $("clockServer") && !$("clockServer").dataset.dirty) $("clockServer").value = c.server;
+  $("clockCheck").disabled = !c.server;
+  $("clockNow").innerHTML = c.state === "none" ? `<span class="err">No time server is chosen, so the clock of the box is not checked.</span>`
+    : c.state === "unknown" ? "Not checked yet."
+    : c.state === "error" ? `<span class="err">The time server ${esc(c.server)} did not answer (${esc(L.error)}). Checked ${esc(L.utc)} UTC.</span>`
+    : `<span class="${c.state === "ok" ? "okc" : "err"}">The clock of the box is <b>${Math.abs(L.offset_s).toFixed(3)} s ${L.offset_s >= 0 ? "behind" : "ahead of"}</b> ${esc(c.server)}` +
+      (c.state === "warn" ? `. That is more than ${c.warn_s} s: logs from the box and the analyzer will not line up.` : ".") + `</span> <span class="muted">Checked ${esc(L.utc)} UTC${L.simulated ? ", simulated" : ""}.</span>`;
+  // version
+  const u = j.update;
+  $("updNow").innerHTML = `Running: <b>${esc(u.version)}</b>` + (u.available ? ` <span class="muted">(${esc(u.current)})</span>` +
+      (u.previous ? ` · kept from before: <b>${esc(u.previous)}</b>` : " · no earlier version kept") : "") +
+    (u.failed ? `\n<span class="err">Version ${esc(u.failed)} did not start, so the box went back to this one by itself.</span>` : "");
+  const uk = JSON.stringify([u.available, u.staged, u.previous]);
+  if (uk !== updKey) {
+    updKey = uk;
+    const st = u.staged;
+    $("updBody").innerHTML = !u.available ? `<div class="muted">${esc(u.why)}.</div>` :
+      (st ? `<div class="side"><b>Uploaded and checked: version ${esc(st.version)}</b>
+          <div class="muted">${st.files} files, ${Math.round(st.size / 1024)} kB, uploaded ${esc(st.uploaded_utc)} UTC</div>
+          <div class="muted">Fingerprint (SHA-256), compare it with the one you were sent: <span id="updSha" style="word-break:break-all">${esc(st.sha256)}</span></div>
+          ${st.same_as_running ? `<div class="err">This is the version that already runs.</div>` : ""}
+          <div class="row"><button id="updInstall" class="go" ${st.same_as_running ? "disabled" : ""}>Install and restart</button><button id="updDiscard">Throw away</button></div></div>`
+        : `<div class="row"><label>New version (zip file) <input type="file" id="updFile" accept=".zip"></label><button id="updUpload" class="go">Upload and check</button></div>`) +
+      (u.previous ? `<div class="row"><button id="updBack">Go back to ${esc(u.previous)}</button></div>` : "");
+    if ($("updUpload")) $("updUpload").onclick = async () => {
+      const f = $("updFile").files[0];
+      if (!f) { $("updMsg").innerHTML = `<span class="err">Choose the zip file first.</span>`; return; }
+      $("updMsg").textContent = "Uploading…";
+      const r = await fetch("/api/update/upload", { method: "POST", headers: { "X-PNLast-Token": TOKEN, "Content-Type": "application/zip" }, body: f }).then(x => x.json()).catch(() => ({ error: "no answer from the box" }));
+      $("updMsg").innerHTML = r.ok ? "" : `<span class="err">Not accepted: ${esc(r.error)}</span>`;
+      loadSystem();
+    };
+    const act = (id, path, ask, done) => { if ($(id)) $(id).onclick = async () => {
+      if (ask && !confirm(ask)) return;
+      const r = await api(path, {});
+      $("updMsg").innerHTML = r.ok ? `<span class="okc">${done}</span>` : `<span class="err">${esc(r.error)}</span>`;
+      loadSystem();
+    }; };
+    act("updInstall", "/api/update/install", "Install this version and restart the program? The version that runs now is kept and can be taken back.", "Installed. The program restarts now; the page comes back by itself in a few seconds.");
+    act("updDiscard", "/api/update/discard", "", "Thrown away.");
+    act("updBack", "/api/update/rollback", "Go back to the earlier version and restart the program?", "The earlier version is taken back. The program restarts now.");
+  }
+}
+$("clockServer").oninput = () => { $("clockServer").dataset.dirty = "1"; };
+async function clockDo(body) {
+  $("clockMsg").textContent = "";
+  const r = await api("/api/system/clock", body);
+  if (r.ok) delete $("clockServer").dataset.dirty; else $("clockMsg").textContent = r.error || "Not possible";
+  loadSystem();
+}
+$("clockSave").onclick = () => clockDo({ server: $("clockServer").value });
+$("clockCheck").onclick = () => clockDo({ action: "check" });
+$("portSave").onclick = async () => {
+  const body = {};
+  for (const s of $("portTable").querySelectorAll("select")) if (s.value) {
+    if (body[s.value]) { $("portMsg").innerHTML = `<span class="err">Two sockets have the same use. Each use needs its own socket.</span>`; return; }
+    body[s.value] = s.dataset.port;
+  }
+  if (!confirm("Save the ports and restart the program? Anything running must be stopped first.")) return;
+  const r = await api("/api/system/ports", body);
+  $("portMsg").innerHTML = r.ok ? `<span class="okc">${r.changed ? "Saved. The program restarts now; the page comes back by itself in a few seconds." : "Nothing was changed."}</span>` : `<span class="err">${esc(r.error)}</span>`;
+  portKey = ""; loadSystem();
+};
+async function powerDo(action, ask, done) {
+  if (!confirm(ask)) return;
+  const r = await api("/api/system/power", { action });
+  $("pwMsg").innerHTML = r.ok ? `<span class="okc">${done}</span>` : `<span class="err">${esc(r.error)}</span>`;
+}
+$("pwRestart").onclick = () => powerDo("restart", "Restart the program? Everything running is stopped first.", "The program restarts now. The page comes back by itself in a few seconds.");
+$("pwShutdown").onclick = () => powerDo("shutdown", "Shut down the box? It must be started again with its power button.", "The box shuts down now. Wait until its lamp is off before the power is pulled.");
+$("diagBtn").onclick = async () => {
+  $("pwMsg").textContent = "Collecting…";
+  const r = await fetch("/api/system/diagnostics", { headers: { "X-PNLast-Token": TOKEN } });
+  if (!r.ok) { $("pwMsg").innerHTML = `<span class="err">Could not be collected.</span>`; return; }
+  const name = (r.headers.get("Content-Disposition") || "").split('filename="')[1] || "chaosbox-diagnostics.zip";
+  const a = document.createElement("a"); a.href = URL.createObjectURL(await r.blob()); a.download = name.replace('"', ""); a.click();
+  $("pwMsg").innerHTML = `<span class="okc">Downloaded: ${esc(a.download)}</span>`;
+};
+setInterval(() => { if (tab === "halsa") loadSystem(); }, 2000);
 
 // ---- guided calibration of the injector's current sensor (Hälsa)
 let calKey = "";

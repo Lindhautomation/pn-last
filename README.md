@@ -22,6 +22,15 @@ diagnosis rules of Profinet-analys. Besides the net load, `pnlast serve --bridge
   alarms, DCP, LLDP and IP pass untouched)
 - from 0.3.1: the knobs carry the analyzer's limits as marks (`MARKS` in `pnlast/faults.py`, read from
   Profinet-analys 0.2.81). The analyzer is the source: when a limit changes there, change it here
+- from 0.3.4 (Mattias 20 Dec 2026: everything the operator needs is done in the web page), under Hälsa:
+  **Ports** (which socket has which role; plug a cable in and the row that changes is that socket; saved to the
+  settings file of the service), **Clock** (difference against a time server typed on the page, checked once an
+  hour, warning above 0.5 s; the clock is never set), **Version of the program** (upload the zip of a new version,
+  it is checked and shown with its SHA-256, then installed beside the running one; the one before is kept and can
+  be taken back, and a new version that fails to start twice is taken back by `start.sh` by itself), **Restart and
+  fault finding** (restart the program, shut down the box, download one diagnostics zip without the access code).
+  `install.sh` now copies the program to `/opt/chaosbox/versions/` and starts it through `/opt/chaosbox/start.sh`.
+  Open (CRA): an uploaded version is checked for form and shown with its fingerprint, but it is not signed.
 - from 0.3.3: the injector control (still only against the simulated injector) first feels its way with small
   steps, works out how many mA the clamp gives per unit of drive and sizes its steps in mA, so a strong clamp
   cannot overshoot a low level. A sensor that reads nothing stops the injector at 20 % drive instead of at full
