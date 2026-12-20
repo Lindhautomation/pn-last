@@ -11,6 +11,10 @@ network = "rigg"
 
 [[step]]
 name = "fore (ostord)"
+# Where the box must sit: a = neighbour towards the PLC, b = towards the devices. In the rig the
+# link PROmesh P2 to et200s P1 (addresses as Claude reads the rig notes: correct them if wrong).
+# The page asks the operator to move the box there and waits for the button "I moved it".
+place = { a = "192.168.1.1", b = "192.168.1.5" }
 module = "pause"
 hold_s = 60
 

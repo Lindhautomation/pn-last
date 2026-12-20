@@ -47,6 +47,11 @@
   .kv div span { display:block; color:var(--muted); font-size:12px; }
   progress { width:100%; height:10px; }
   #qparams label { min-width:200px; }
+  #moveBar { flex-basis:100%; border-radius:8px; color:#20262d; display:flex; gap:16px; align-items:center; justify-content:space-between; flex-wrap:wrap;
+    background:#fdf0c4; border-bottom:2px solid #e0b100; padding:14px 18px; font-size:16px; }
+  #moveSub { font-size:13px; color:#5b5130; margin-top:4px; }
+  #movedBtn { font-size:17px; font-weight:700; padding:12px 24px; border:0; border-radius:8px; background:#20262d; color:#fff; white-space:nowrap; }
+  #movedBtn:disabled { opacity:.6; }
   #dstate { padding:3px 10px; border-radius:12px; font-weight:600; background:var(--red); display:none; }
   #placeChip { padding:3px 10px; border-radius:12px; background:#4b5560; cursor:pointer; max-width:100%; }
   #placeChip.ok { background:#2f5d8a; } #placeChip.bad { background:var(--warn); }
@@ -86,6 +91,11 @@
   <span id="placeChip" title="Where the box is connected. Click to change.">…</span>
   <span id="now"></span>
   <button id="stopBtn" title="Stops sending at once (Esc also works on this page)">STOP</button>
+<div id="moveBar" style="display:none">
+  <div><b id="moveText"></b><div id="moveSub">The script waits. Connect port A towards the PLC and port B towards the devices, then press the button.</div>
+    <div id="moveProblem" class="err"></div></div>
+  <button id="movedBtn">I moved it</button>
+</div>
 </header>
 
 <nav id="tabs">
@@ -501,6 +511,14 @@ function showBoxStatus(b) {
   chip.className = b.placement_ok ? "ok" : "bad";
   $("dstate").style.display = b.disturbing ? "inline-block" : "none";
   $("distBtn").textContent = b.disturbing ? "STOP" : "START"; $("distBtn").className = b.disturbing ? "stop" : "";
+  const mv = b.move;
+  $("moveBar").style.display = mv ? "flex" : "none";
+  if (mv) {
+    $("moveText").textContent = mv.text;
+    $("moveProblem").textContent = mv.problem || "";
+    $("movedBtn").disabled = mv.checking;
+    $("movedBtn").textContent = mv.checking ? "Listening for the neighbours…" : "I moved it";
+  }
   const d = b.disturbance, L = b.last_disturbance, c = b.clamp || {};
   $("clampNote").textContent = c.connected ? (c.backend === "simulated" ? " Simulated injector." : "") : " Injector not connected: comes in step 3.";
   if (!$("dMarks").innerHTML) showMarks();
@@ -508,6 +526,8 @@ function showBoxStatus(b) {
       (d.fault === "shield" ? ` · measured ${Math.round(d.measured_ma || 0)} mA` : d.fault === "gap" ? ` · ${d.breaks} event${d.breaks === 1 ? "" : "s"}` : "")
     : L && L.text ? `Last: ${L.text} · ${L.result}${L.reason ? " (" + L.reason + ")" : ""}` : "";
 }
+
+$("movedBtn").onclick = async () => { $("movedBtn").disabled = true; await api("/api/moved", {}); poll(); };
 
 // ---------------------------------------------------------------- Hälsa
 const yn = v => v === true ? `<span class="pill yes">YES</span>` : v === false ? `<span class="pill no">NO</span>` : `<span class="pill">–</span>`;

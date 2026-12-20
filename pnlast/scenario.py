@@ -76,6 +76,7 @@ class Step:
     expect_not: list = field(default_factory=list)
     check_before_end_s: float = 10.0
     disturb: dict | None = None      # a disturbance on the bridged link during the step (Chaos Box)
+    place: dict | None = None        # where the box must sit from this step on: {"a": .., "b": ..}
 
     @property
     def is_pause(self) -> bool:
@@ -100,7 +101,7 @@ class Scenario:
 
 
 RATE_KEYS = ("rate_fps", "rate_mbit", "rate_pct")
-STEP_KEYS = {"name", "module", "hold_s", "streams", "expect", "expect_not", "check_before_end_s", "disturb"}
+STEP_KEYS = {"name", "module", "hold_s", "streams", "expect", "expect_not", "check_before_end_s", "disturb", "place"}
 STREAM_KEYS = set(RATE_KEYS) | {"module", "peak"}
 
 
@@ -170,9 +171,18 @@ def parse(data: dict, src_mac: bytes = F.DEFAULT_SRC_MAC, path: str = "") -> Sce
                 disturb = faults.check_request({**s["disturb"], "time_s": hold})
             except BoxError as e:
                 raise ScenarioError(f"step {i}: disturbance: {e}")
+        place = None
+        if "place" in s:
+            pl = s["place"]
+            if (not isinstance(pl, dict) or set(pl) != {"a", "b"}
+                    or not all(isinstance(pl[k], str) and pl[k].strip() for k in ("a", "b"))):
+                raise ScenarioError(f"step {i}: place takes the two neighbours of the box by IP address or PROFINET "
+                                    'name, a towards the PLC and b towards the devices, '
+                                    'e.g. place = { a = "192.168.1.1", b = "192.168.1.5" }')
+            place = {"a": pl["a"].strip(), "b": pl["b"].strip()}
         steps.append(Step(i, s.get("name") or (s.get("module") or (disturb["fault"] if disturb else "pause")),
                           hold, streams, list(s.get("expect", [])), list(expect_not),
-                          float(s.get("check_before_end_s", 10)), disturb))
+                          float(s.get("check_before_end_s", 10)), disturb, place))
     return Scenario(str(data["name"]), str(data["network"]).strip(), data.get("adapter"), ref, steps, path)
 
 
@@ -224,7 +234,11 @@ def check_limits(sc: Scenario, limits: Limits = DEFAULT_LIMITS, allow_high: bool
 def describe(sc: Scenario) -> list[str]:
     lines = [f"Scenario: {sc.name}", f"Network: {sc.network}   Reference link: {sc.reference_link_mbit:.0f} Mbit/s",
              f"Steps: {len(sc.steps)}   Duration: {sc.duration_s:.0f} s"]
+    placed = None
     for st in sc.steps:
+        if st.place and st.place != placed:
+            placed = st.place
+            lines.append(f"      box between {placed['a']} and {placed['b']} (the operator is asked to move it if needed)")
         if st.is_pause:
             lines.append(f"  {st.index:>2}. {st.name}: pause {st.hold_s:.0f} s")
             continue

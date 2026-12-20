@@ -110,6 +110,7 @@ class Engine:
         self.totals = {"frames": 0, "bytes": 0}
         self.lag_events = 0
         self.disturber = None        # set by the server on the box: runs the disturbance steps
+        self.mover = None            # set by the server on the box: asks the operator to move the box
 
     # ------------------------------------------------------------------
     def run(self) -> str:
@@ -120,9 +121,20 @@ class Engine:
                        planned_s=sc.duration_s, dry_run=self.virtual, cap_pct=self.max_pct)
         vt = wall0  # virtual clock
         result = "completed"
+        placed = None
         for st in sc.steps:
             if self.stop.is_set():
                 break
+            if st.place and st.place != placed:
+                # the step needs the box in another link: ask the operator and wait for "I moved it"
+                if self.virtual:
+                    self.log.write("move_box", vt, step=st.index, **st.place)
+                elif not self.mover:
+                    self.stop.set(f"step {st.index} needs the box moved: run this scenario from the web page of the box")
+                    break
+                elif not self.mover(st, self.log, self.stop):
+                    break
+                placed = st.place
             if self.virtual:
                 vt = self._run_step_virtual(st, vt)
                 continue

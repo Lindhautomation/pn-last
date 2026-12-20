@@ -22,6 +22,12 @@ diagnosis rules of Profinet-analys. Besides the net load, `pnlast serve --bridge
   alarms, DCP, LLDP and IP pass untouched)
 - from 0.3.1: the knobs carry the analyzer's limits as marks (`MARKS` in `pnlast/faults.py`, read from
   Profinet-analys 0.2.81). The analyzer is the source: when a limit changes there, change it here
+- from 0.3.2: a script step can say where the box must sit, `place = { a = "192.168.1.1", b = "192.168.1.5" }`
+  (a = neighbour towards the PLC, b = towards the devices, by IP address or PROFINET name). When the box is
+  not there, the page shows "Please move the box to be between A and B" and the script waits for the button
+  "I moved it". The box then listens up to 45 s for the new neighbours (LLDP): the right ones are stored as the
+  placement, other ones are refused with what it hears, and a side where nothing is heard is taken on the
+  operator's word and logged as not verified
 - from 0.3.1: control of the shield current injector clamp (`pnlast/clamp.py`): level in mA, ramp, hold loop
   on the measured value, relay as hard stop. Only the simulated injector exists; a real box says
   "injector not connected" until the hardware side is written (step 3)
