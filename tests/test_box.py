@@ -239,7 +239,7 @@ class SimulatedBox(unittest.TestCase):
         code, j = self.call("/api/disturb", {"fault": "shield", "level": 40, "time_s": 20})
         self.assertTrue(j.get("ok"), j)
         clamp = self.ctl.dist.clamp
-        self.assertTrue(self.wait(lambda: abs(clamp.measured_ma - 40) < 4, 10), clamp.status())
+        self.assertTrue(self.wait(lambda: self.ctl.beat() or abs(clamp.measured_ma - 40) < 4, 10), (clamp.status(), self.ctl.dist.last))
         self.assertTrue(clamp.backend.relay_closed)
         self.assertLessEqual(clamp.measured_ma, 40 * 1.3)
         self.call("/api/stop", {})
@@ -254,6 +254,104 @@ class SimulatedBox(unittest.TestCase):
         self.assertIn("no current", self.ctl.dist.last["reason"])
         self.assertFalse(clamp.backend.relay_closed)
         clamp.backend.open_circuit = False
+
+    def test_clamp_strong_loop_and_dead_sensor(self):
+        """The two fixes of 20 Dec: a strong clamp does not overshoot a low level, a dead sensor stops early."""
+        from pnlast.clamp import Clamp, SimBackend, NO_SIGNAL_DRIVE
+        for full in (60.0, 250.0, 1000.0, 3000.0):
+            c = Clamp(backend=SimBackend(ma_at_full=full))
+            c.start(30)
+            self.assertTrue(self.wait(lambda: abs(c.measured_ma - 30) < 3, 10), (full, c.status()))
+            time.sleep(1.0)
+            self.assertEqual(c.problem, "", full)
+            self.assertTrue(c.on, full)
+            self.assertLessEqual(c.backend.max_ma, 30 * 1.3 + 5, full)
+            c.off()
+            self.assertFalse(c.backend.relay_closed)
+        b = SimBackend(ma_at_full=1000.0)
+        b.sensor_dead = True
+        c = Clamp(backend=b)
+        t0 = time.monotonic()
+        c.start(30)
+        self.assertTrue(self.wait(lambda: not c.on, 10), c.status())
+        self.assertLess(time.monotonic() - t0, 6)
+        self.assertIn("no current read", c.problem)
+        self.assertFalse(b.relay_closed)
+        self.assertLessEqual(b.max_ma, (NO_SIGNAL_DRIVE + 0.011) * 1000.0)
+
+    def test_clamp_calibration_guided(self):
+        """The guided calibration (Mattias 20 Dec): three levels, the factor stored only when all agree."""
+        from pnlast.clamp import Clamp, SimBackend, CAL_DRIVES
+        f = os.path.join(tempfile.mkdtemp(), "clamp-calibration.json")
+        b = SimBackend(ma_per_raw=800.0)
+        c = Clamp(backend=b, state_file=f, use_default=False)
+        self.assertFalse(c.calibrated)
+        with self.assertRaises(BoxError) as e:
+            c.start(30)
+        self.assertIn("not calibrated", str(e.exception))
+        c.cal_begin()
+        self.assertEqual(c.status()["cal"]["step"], "loop")
+        self.assertFalse(b.relay_closed)                 # nothing is on while the loop is built
+        c.cal_next()
+        for i, drive in enumerate(CAL_DRIVES):
+            self.assertTrue(b.relay_closed)
+            self.assertEqual(b.drive, drive)
+            self.assertTrue(self.wait(lambda: abs(c.cal.get("raw", 0) * 800 - drive * 250) < 0.5, 5), c.status())
+            with self.assertRaises(BoxError):
+                c.start(30)                               # not while calibrating
+            with self.assertRaises(BoxError):
+                c.cal_next("")                            # a value must be typed
+            c.cal_next(round(b.true_ma, 1))
+        st = c.status()
+        self.assertEqual(st["cal"]["step"], "done")
+        self.assertFalse(b.relay_closed)
+        self.assertAlmostEqual(st["calibration"]["factor"], 800, delta=16)
+        self.assertTrue(os.path.isfile(f))
+        c2 = Clamp(backend=SimBackend(ma_per_raw=800.0), state_file=f, use_default=False)   # kept over a restart
+        self.assertTrue(c2.calibrated)
+        c2.start(30)
+        self.assertTrue(self.wait(lambda: abs(c2.backend.true_ma - 30) < 3, 10), c2.status())
+        c2.off()
+        # values that do not agree: nothing stored, the old factor stays
+        c2.cal_begin(); c2.cal_next()
+        for k in (1.0, 1.0, 1.5):
+            self.assertTrue(self.wait(lambda: c2.cal.get("raw", 0) > 0.001, 5))
+            time.sleep(0.6)
+            c2.cal_next(round(c2.backend.true_ma * k, 1))
+        self.assertEqual(c2.status()["cal"]["step"], "failed")
+        self.assertIn("differ", c2.status()["cal"]["problem"])
+        self.assertAlmostEqual(c2.calibration["factor"], st["calibration"]["factor"])
+        self.assertFalse(c2.backend.relay_closed)
+        # a dead sensor is refused, and cancel switches off
+        c2.cal_cancel(); c2.cal_begin(); c2.backend.sensor_dead = True; c2.cal_next()
+        time.sleep(0.5)
+        with self.assertRaises(BoxError) as e:
+            c2.cal_next(10)
+        self.assertIn("reads nothing", str(e.exception))
+        c2.cal_cancel()
+        self.assertFalse(c2.backend.relay_closed)
+        self.assertEqual(c2.backend.drive, 0.0)
+
+    def test_clamp_calibration_over_the_page(self):
+        clamp = self.ctl.dist.clamp
+        code, j = self.call("/api/clamp/calibrate", {"action": "begin"})
+        self.assertTrue(j.get("ok"), j)
+        code, j = self.call("/api/disturb", {"fault": "shield", "level": 40, "time_s": 5})
+        self.assertIn("calibration", j["error"])
+        code, j = self.call("/api/clamp/calibrate", {"action": "next"})
+        self.assertEqual(j["clamp"]["cal"]["step"], "measure")
+        self.assertTrue(clamp.backend.relay_closed)
+        self.call("/api/stop", {})                         # the red button also ends a calibration
+        self.assertFalse(clamp.backend.relay_closed)
+        self.assertEqual(clamp.status()["cal"]["step"], "failed")
+        # nobody at the page: the dead-man switches the injector off
+        self.call("/api/clamp/calibrate", {"action": "begin"})
+        self.call("/api/clamp/calibrate", {"action": "next"})
+        self.assertTrue(clamp.backend.relay_closed)
+        self.assertTrue(self.wait(lambda: not clamp.backend.relay_closed, 6))
+        self.call("/api/clamp/calibrate", {"action": "cancel"})
+        self.assertIsNone(clamp.status()["cal"])
+        self.assertTrue(clamp.calibrated)
 
     def test_no_injector_on_a_real_box(self):
         from pnlast.clamp import Clamp

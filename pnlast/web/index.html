@@ -221,6 +221,13 @@
     <div id="placeMsg" class="msg"></div>
   </section>
 
+  <section class="wide" id="calib" data-tab="halsa">
+    <h2>Injector: calibration of the current sensor</h2>
+    <div id="calNow" class="msg"></div>
+    <div id="calStep"></div>
+    <div id="calMsg" class="msg err"></div>
+  </section>
+
   <section class="wide" id="first" data-tab="halsa">
     <h2>First-day tests</h2>
     <div class="muted" id="firstLoop"></div>
@@ -423,7 +430,7 @@ async function poll() {
 }
 
 // heartbeat: while this page is open and something is active, the box keeps going
-setInterval(() => { if (status && (status.state !== "idle" || (status.box && status.box.disturbing))) api("/api/heartbeat", {}); }, 1000);
+setInterval(() => { if (status && (status.state !== "idle" || (status.box && (status.box.disturbing || (status.box.clamp && status.box.clamp.cal && status.box.clamp.cal.step === "measure"))))) api("/api/heartbeat", {}); }, 1000);
 setInterval(poll, 1000);
 
 // ---------------------------------------------------------------- logs
@@ -520,11 +527,60 @@ function showBoxStatus(b) {
     $("movedBtn").textContent = mv.checking ? "Listening for the neighbours…" : "I moved it";
   }
   const d = b.disturbance, L = b.last_disturbance, c = b.clamp || {};
-  $("clampNote").textContent = c.connected ? (c.backend === "simulated" ? " Simulated injector." : "") : " Injector not connected: comes in step 3.";
+  $("clampNote").textContent = c.connected ? (c.backend === "simulated" ? " Simulated injector." : "") + (c.calibrated ? "" : " Not calibrated: see Hälsa.") : " Injector not connected: comes in step 3.";
+  showCal(c);
   if (!$("dMarks").innerHTML) showMarks();
   $("distNow").textContent = b.disturbing && d.text ? `${d.text} · ${fmtS(status.now - d.started)} / ${fmtS(d.time_s)}` +
       (d.fault === "shield" ? ` · measured ${Math.round(d.measured_ma || 0)} mA` : d.fault === "gap" ? ` · ${d.breaks} event${d.breaks === 1 ? "" : "s"}` : "")
     : L && L.text ? `Last: ${L.text} · ${L.result}${L.reason ? " (" + L.reason + ")" : ""}` : "";
+}
+
+// ---- guided calibration of the injector's current sensor (Hälsa)
+let calKey = "";
+async function calDo(action, extra) {
+  const r = await api("/api/clamp/calibrate", Object.assign({ action }, extra || {}));
+  $("calMsg").textContent = r.ok ? "" : (r.error || "Not possible");
+  calKey = ""; poll();
+}
+function showCal(c) {
+  const sec = $("calib");
+  if (!c || !c.connected) { $("calNow").textContent = "The injector clamp is not connected to this box (it comes in step 3). The calibration is done here when it is."; $("calStep").innerHTML = ""; return; }
+  const k = c.calibration || {};
+  $("calNow").innerHTML = c.calibrated
+    ? `Calibrated: <b>${esc(String(k.factor))} mA per unit</b> <span class="muted">(${esc(k.source === "calibrated" ? k.utc + " UTC, the three levels agree within " + k.spread_pct + " %" : "simulated injector, built-in value")})</span>`
+    : `<span class="err">Not calibrated. The injector cannot be started before this is done.</span>`;
+  const s = c.cal, key = s ? s.step + ":" + s.index : "none";
+  if (s && s.step === "measure" && $("calRaw")) { $("calRaw").textContent = s.raw; if ($("calSim")) $("calSim").textContent = s.sim_reference_ma; }
+  if (key === calKey) return;
+  calKey = key;
+  const pts = s && s.points.length ? `<table><tr><th>Level</th><th>Reading of the box</th><th>You measured</th><th>Factor</th></tr>` +
+    s.points.map(p => `<tr><td>${Math.round(p.drive * 100)} %</td><td>${p.raw}</td><td>${p.ref_ma} mA</td><td>${p.factor}</td></tr>`).join("") + `</table>` : "";
+  let h;
+  if (!s) h = `<div class="row"><button id="calBegin" class="go">${c.calibrated ? "Calibrate again" : "Start the calibration"}</button></div>
+    <div class="muted">Do it again when the audio adapter, the sensor or the microphone gain is changed. You need a 10 Ω 1 % resistor, thin wire and an oscilloscope or a true-RMS meter good at 2 kHz.</div>`;
+  else if (s.step === "loop") h = `<b>Step 1 of 5: build the test loop</b>
+    <ol><li>Take the clamp and the sensor off the PROFINET cable.</li>
+    <li>Wind a thin wire 10 turns through the injection clamp and pass it once through the current sensor.</li>
+    <li>Close the wire with the 10 Ω 1 % resistor, so wire and resistor make one closed loop.</li>
+    <li>Connect the oscilloscope (or the meter) across the resistor. 1.00 V RMS is 100 mA.</li></ol>
+    <div class="muted">Nothing is switched on yet. The next step switches the injector on at a fixed low level.</div>
+    <div class="row"><button id="calNext" class="go">The loop is ready, switch on</button><button id="calCancel">Cancel</button></div>`;
+  else if (s.step === "measure") h = `<b>Step ${s.index + 2} of 5: level ${s.index + 1} of ${s.of} (${s.drive_pct} % drive)</b>
+    <div>The injector is on at a fixed level. Reading of the box: <b id="calRaw">${s.raw}</b></div>
+    <div class="muted">Read the RMS voltage across the 10 Ω resistor and type the current: mV divided by 10 is mA.${s.sim_reference_ma != null ? ` Simulated box: the true current is <span id="calSim">${s.sim_reference_ma}</span> mA.` : ""}</div>
+    <div class="row"><label>Measured current, mA <input type="number" id="calRef" min="0" step="0.1"></label>
+    <button id="calNext" class="go">${s.index + 1 < s.of ? "Next level" : "Finish"}</button><button id="calCancel">Cancel and switch off</button></div>${pts}`;
+  else if (s.step === "done") h = `<b>Step 5 of 5: done, the factor is stored</b>${pts}
+    <ol><li>The injector is off. Take the test loop away.</li><li>Put the clamp and the sensor back around the PROFINET cable.</li>
+    <li>At the first run on the real cable, compare the value on this page with the LSMZ I and with the PROmesh.</li></ol>
+    <div class="row"><button id="calClose">Close</button></div>`;
+  else h = `<b>The calibration was not completed</b><div class="err">${esc(s.problem)}</div>${pts}
+    <div class="row"><button id="calBegin" class="go">Start again</button><button id="calClose">Close</button></div>`;
+  $("calStep").innerHTML = h;
+  if ($("calBegin")) $("calBegin").onclick = () => calDo("begin");
+  if ($("calCancel")) $("calCancel").onclick = () => calDo("cancel");
+  if ($("calClose")) $("calClose").onclick = () => calDo("cancel");
+  if ($("calNext")) $("calNext").onclick = () => calDo("next", $("calRef") ? { ref_ma: $("calRef").value } : {});
 }
 
 $("movedBtn").onclick = async () => { $("movedBtn").disabled = true; await api("/api/moved", {}); poll(); };

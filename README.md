@@ -22,6 +22,13 @@ diagnosis rules of Profinet-analys. Besides the net load, `pnlast serve --bridge
   alarms, DCP, LLDP and IP pass untouched)
 - from 0.3.1: the knobs carry the analyzer's limits as marks (`MARKS` in `pnlast/faults.py`, read from
   Profinet-analys 0.2.81). The analyzer is the source: when a limit changes there, change it here
+- from 0.3.3: the injector control (still only against the simulated injector) first feels its way with small
+  steps, works out how many mA the clamp gives per unit of drive and sizes its steps in mA, so a strong clamp
+  cannot overshoot a low level. A sensor that reads nothing stops the injector at 20 % drive instead of at full
+  drive. The ramp (about 2 s) and the stop values are unchanged.
+  Calibration of the current sensor is a guided procedure under Hälsa: build a test loop with a 10 Ω 1 % resistor,
+  the box runs three fixed low levels, the operator types the measured current at each, and the factor is stored
+  only when the three agree within 10 %. Without a stored factor the injector is refused.
 - from 0.3.2: a script step can say where the box must sit, `place = { a = "192.168.1.1", b = "192.168.1.5" }`
   (a = neighbour towards the PLC, b = towards the devices, by IP address or PROFINET name). When the box is
   not there, the page shows "Please move the box to be between A and B" and the script waits for the button
