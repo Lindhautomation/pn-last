@@ -263,6 +263,63 @@ class SimulatedBox(unittest.TestCase):
             c.start(30)
         self.assertIn("not connected", c.status()["problem"])
 
+    def test_script_asks_to_move_the_box(self):
+        """A step that needs the box in another link shows the two addresses and waits for "I moved it"."""
+        self.call("/api/placement", {"source": "heard"})
+        heard = {s: dict(n) for s, n in self.box.heard.items()}
+        text = ('name = "flytt"\nnetwork = "rigg"\n'
+                '[[step]]\nname = "one"\nhold_s = 1\nplace = { a = "%s", b = "%s" }\ndisturb = { fault = "gap", level = 1 }\n'
+                '[[step]]\nname = "two"\nhold_s = 1\nplace = { a = "192.168.1.5", b = "192.168.1.10" }\n'
+                'disturb = { fault = "gap", level = 2 }\n' % (heard["a"]["ip"], heard["b"]["ip"]))
+        code, j = self.call("/api/validate", {"text": text})
+        self.assertTrue(j["ok"], j)
+        self.assertTrue(any("box between 192.168.1.5 and 192.168.1.10" in line for line in j["plan"]), j)
+        code, j = self.call("/api/run", {"text": text, "network": "rigg"})
+        self.assertTrue(j.get("ok"), j)
+        base = j["base"]
+        # step 1: the box is already there, no question. Step 2: the question, and the script waits
+        self.assertTrue(self.wait(lambda: self.ctl.beat() or self.ctl.move, 8))
+        mv = self.call("/api/status")[1]["box"]["move"]
+        self.assertEqual(mv["text"], "Please move the box to be between 192.168.1.5 and 192.168.1.10")
+        time.sleep(1.0)
+        self.ctl.beat()
+        self.assertEqual(self.ctl.state, "running")
+        self.assertFalse(self.ctl.dist.running)          # nothing is disturbed while waiting
+        # pressed without moving: the box still hears the old neighbours and says so
+        self.ctl.MOVE_LISTEN_S = 1.0
+        self.assertTrue(self.call("/api/moved", {})[1]["ok"])
+        self.assertTrue(self.wait(lambda: self.ctl.beat() or (self.ctl.move and self.ctl.move["problem"]), 6))
+        self.assertIn("the script wants 192.168.1.5", self.ctl.move["problem"])
+        # moved for real: the new neighbours are heard, the script goes on and the placement is stored
+        self.box.heard["a"].update(ip="192.168.1.5", name="et200s", mac="02:00:00:00:00:05")
+        self.box.heard["b"].update(ip="192.168.1.10", name="et200sp", mac="02:00:00:00:00:10")
+        self.call("/api/moved", {})
+        self.assertTrue(self.wait(lambda: self.ctl.beat() or self.ctl.state == "idle", 10))
+        self.assertEqual(self.ctl.last["result"], "completed")
+        self.assertIsNone(self.ctl.move)
+        self.assertEqual(self.box.placement["source"], "script")
+        self.assertTrue(self.box.placement["verified"])
+        self.assertEqual(self.box.placement["b"]["ip"], "192.168.1.10")
+        with open(os.path.join(self.tmp.name, base + ".jsonl"), encoding="utf-8") as f:
+            kinds = [json.loads(line)["event"] for line in f]
+        for k in ("move_box_asked", "move_box_refused", "move_box_done"):
+            self.assertEqual(kinds.count(k), 1, kinds)
+        self.assertEqual(kinds.count("disturb_start"), 2)
+        self.assertLess(kinds.index("move_box_done"), len(kinds) - 1 - kinds[::-1].index("disturb_start"))
+        self.box.heard.update(heard)
+        self.assertEqual(self.call("/api/moved", {})[0], 400)
+
+    def test_stop_while_waiting_for_the_move(self):
+        self.call("/api/placement", {"source": "heard"})
+        text = ('name = "flytt"\nnetwork = "rigg"\n[[step]]\nname = "one"\nhold_s = 1\n'
+                'place = { a = "192.168.1.77", b = "192.168.1.78" }\ndisturb = { fault = "gap", level = 1 }\n')
+        self.assertTrue(self.call("/api/run", {"text": text, "network": "rigg"})[1].get("ok"))
+        self.assertTrue(self.wait(lambda: self.ctl.beat() or self.ctl.move, 8))
+        self.call("/api/stop", {})
+        self.assertTrue(self.wait(lambda: self.ctl.state == "idle", 6))
+        self.assertEqual(self.ctl.last["result"], "stopped")
+        self.assertIsNone(self.ctl.move)
+
     def test_first_day_tests(self):
         code, j = self.call("/api/firsttest", {"test": "drop"})
         self.assertIn("bench loop", j["error"])

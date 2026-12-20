@@ -66,6 +66,8 @@ class Controller:
         self.box = box               # the inline part (bridge, placement); None on a pure load tool
         self.dist = Disturber(box, log_dir) if box else None
         self.tests = None
+        self.move: dict | None = None            # set while a script waits for the operator to move the box
+        self.move_pressed = threading.Event()
         if box:
             from .firsttest import FirstTests
             self.tests = FirstTests(box, self.dist)
@@ -143,7 +145,10 @@ class Controller:
                     raise ScenarioError("this box cannot disturb yet: " + self.dist.netem_problem)
                 if self.dist.running or self.tests.running:
                     raise ScenarioError("a disturbance or a first-day test is running: stop it first")
-                self.box.check_placement()
+                if not all(s.place for s in sc.steps if s.disturb) and not sc.steps[0].place:
+                    self.box.check_placement()
+            if any(s.place for s in sc.steps) and not self.box:
+                raise ScenarioError("this scenario says where the box must sit and this server has no bridge")
             if not self.simulate and has_load:
                 if not self.adapter:
                     raise ScenarioError("no load adapter: start the server with --adapter")
@@ -191,6 +196,7 @@ class Controller:
             with sender:
                 engine = Engine(sc, sender, log, stop, DEFAULT_LIMITS.effective(allow_high).max_pct)
                 engine.disturber = self.dist
+                engine.mover = self._move_box if self.box else None
                 result = engine.run()
         except Exception as e:
             stop.set(f"error: {e}")
@@ -206,6 +212,61 @@ class Controller:
                 self.last = {**self.current, "result": result, "reason": reason, "ended": time.time(),
                              "checks": len(fac["kontroller"])}
                 self.state = "idle"
+
+    # ------------------------------------------------------------ the box moved between script steps
+    MOVE_LISTEN_S = 45.0     # after "I moved it": how long the box listens for the new neighbours (LLDP)
+
+    def _move_box(self, st, log, stop) -> bool:
+        """A script step needs the box in another link (Mattias 20 Dec 2026). Show "please move the
+        box to be between A and B", wait for the button "I moved it", then check the neighbours the
+        box hears. Returns False when the run was stopped while waiting."""
+        want = st.place
+        state = self.box.place_state(want)
+        if state["ok"]:                      # already there: no question, the placement is stored
+            log.write("placement", **self.box.placed_by_script(want, state), step=st.index)
+            return True
+        text = f"Please move the box to be between {want['a']} and {want['b']}"
+        self.move = {"step": st.index, "a": want["a"], "b": want["b"], "text": text, "problem": "",
+                     "checking": False, "asked": time.time()}
+        self.move_pressed.clear()
+        log.write("move_box_asked", step=st.index, **want)
+        try:
+            while True:
+                while not self.move_pressed.wait(0.25):
+                    if stop.is_set():
+                        return False
+                self.move_pressed.clear()
+                self.move.update(checking=True, problem="")
+                self.box.sim_move(want)
+                t_end = time.monotonic() + self.MOVE_LISTEN_S
+                while True:
+                    state = self.box.place_state(want)
+                    if state["ok"] or time.monotonic() >= t_end or stop.is_set():
+                        break
+                    stop.wait(0.5)
+                if stop.is_set():
+                    return False
+                if state["differs"]:
+                    names = {"a": "port A (towards the PLC)", "b": "port B (towards the devices)"}
+                    self.move.update(checking=False, problem="; ".join(
+                        f"{names[s]} hears {state['heard'][s].get('ip') or state['heard'][s].get('name') or state['heard'][s].get('mac')}, "
+                        f"the script wants {want[s]}" for s in state["differs"])
+                        + ". Check the cables and press the button again.")
+                    log.write("move_box_refused", step=st.index, heard=state["heard"], **want)
+                    continue
+                placement = self.box.placed_by_script(want, state)
+                log.write("move_box_done", step=st.index, verified=state["ok"], sides=state["sides"])
+                log.write("placement", **placement, step=st.index)
+                return True
+        finally:
+            self.move = None
+
+    def box_moved(self) -> dict:
+        if not self.move:
+            raise BoxError("no script is waiting for the box to be moved")
+        self.heartbeat = time.monotonic()
+        self.move_pressed.set()
+        return {"ok": True}
 
     def request_stop(self, reason: str) -> bool:
         with self.lock:
@@ -273,7 +334,7 @@ class Controller:
             box = {"disturbing": d["running"], "disturbance": d["current"], "last_disturbance": d["last"],
                    "test_running": self.tests.running, "placement_ok": pv["ok"], "placement_text": pv["text"],
                    "placement_differs": pv["differs"], "placement_stored": bool(pv["stored"]),
-                   "clamp": d["clamp"], "gap_ok": d["gap_ok"], "marks": d["marks"], "analyzer": d["analyzer"]}
+                   "move": self.move, "clamp": d["clamp"], "gap_ok": d["gap_ok"], "marks": d["marks"], "analyzer": d["analyzer"]}
         return {"version": VERSION, "state": self.state, "simulate": self.simulate, "now": time.time(), "box": box,
                 "adapter": ({"name": self.adapter.name, "mac": self.adapter.mac, "ipv4": self.adapter.ipv4,
                              "speed_mbit": self.adapter.speed_mbit} if self.adapter else None),
@@ -379,6 +440,14 @@ class Handler(BaseHTTPRequestHandler):
         path = u.path
         ctl = self.ctl
         if path == "/api/stop":   # stop never needs the token: anyone at the page can always stop
+            # Read what was sent first. A connection closed with unread data is reset on Windows,
+            # and the answer is then lost on the way (seen in the Windows tests, 20 Dec 2026).
+            try:
+                n = min(int(self.headers.get("Content-Length") or 0), 256 * 1024)
+                if n > 0:
+                    self.rfile.read(n)
+            except (ValueError, OSError):
+                pass
             ctl.beat()
             what = ctl.stop_all(f"Stop from {self.client_address[0]}")
             return self._send(200, {"ok": True, "stopped": any(what.values()), "what": what, "state": ctl.state})
@@ -393,6 +462,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, ctl.validate(body))
             if path == "/api/run":
                 return self._send(200, ctl.start(body))
+            if path == "/api/moved":
+                return self._send(200, ctl.box_moved())
             if path == "/api/disturb":
                 return self._send(200, ctl.start_disturbance(body))
             if path in ("/api/placement", "/api/firsttest") and not ctl.box:

@@ -13,6 +13,7 @@ import ctypes
 import json
 import os
 import random
+import re
 import socket
 import struct
 import subprocess
@@ -251,6 +252,7 @@ class Box:
         self._stop = threading.Event()
         os.makedirs(state_dir, exist_ok=True)
         self.placement: dict = self._load("placement.json") or {}
+        self.sim_follows_move = False    # simulated box shown from the command line: a "move" always succeeds
         if simulate:
             now = time.time()
             self.heard = {"a": {"name": "plc-1", "ip": "192.168.1.3", "port": "port-002",
@@ -485,6 +487,50 @@ class Box:
             sides = " and ".join(f"port {s.upper()}" for s in v["differs"])
             raise BoxError(f"the neighbour on {sides} is not the one in the confirmed placement. "
                            "Has the box been moved? Confirm the placement again.")
+
+    # ------------------------------------------------------------ placement asked by a script
+    @staticmethod
+    def is_neighbour(want: str, n: dict) -> bool:
+        """Is the neighbour n the one a script names by IP address, PROFINET name or MAC?"""
+        w = want.strip().lower()
+        return bool(w) and w in {str(n.get(k) or "").strip().lower() for k in ("ip", "name", "mac")}
+
+    def place_state(self, want: dict) -> dict:
+        """Compare what a script wants with what the box hears now.
+        Per side: "ok", "differs" (another neighbour is heard) or "unheard" (nothing heard yet)."""
+        heard = self.heard_now()
+        sides = {}
+        for side in ("a", "b"):
+            n = heard.get(side)
+            sides[side] = "unheard" if not n else "ok" if self.is_neighbour(want[side], n) else "differs"
+        return {"sides": sides, "heard": {s: self._clean(n) for s, n in heard.items()},
+                "ok": all(v == "ok" for v in sides.values()),
+                "differs": [s for s, v in sides.items() if v == "differs"]}
+
+    def sim_move(self, want: dict) -> None:
+        """Simulated box only: pretend the operator moved it, so the page can be tried without hardware."""
+        if self.simulate and self.sim_follows_move:
+            with self.lock:
+                for side in ("a", "b"):
+                    w = want[side]
+                    ip = w if re.fullmatch(r"[0-9.]+", w) else ""
+                    self.heard[side] = {"name": "" if ip else w, "ip": ip, "port": "port-001",
+                                        "mac": "", "seen": time.time()}
+
+    def placed_by_script(self, want: dict, state: dict) -> dict:
+        """Store the placement after the operator moved the box for a script. A side the box
+        heard is stored as heard; a side it did not hear is stored as the script names it."""
+        def one(side):
+            if state["sides"][side] == "ok":
+                return state["heard"][side]
+            w = want[side]
+            return self._clean({"ip": w} if re.fullmatch(r"[0-9.]+", w) else {"name": w})
+        tap = (self.placement or {}).get("tap", "unknown")
+        self.placement = {"kind": "inline", "a": one("a"), "b": one("b"), "source": "script", "tap": tap,
+                          "verified": state["ok"], "note": "moved for a script step",
+                          "confirmed_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        self._save("placement.json", self.placement)
+        return self.placement
 
     # ------------------------------------------------------------ probe
     def run_probe(self, count: int = 1000, interval_s: float = 0.001, fault: dict | None = None) -> dict:

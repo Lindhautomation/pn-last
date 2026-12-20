@@ -158,6 +158,22 @@ const ok = (c, m) => { console.log((c ? 'OK  ' : 'FEL ') + m); if (!c) fails++; 
     ok(true, 'logs listed');
     await page.screenshot({ path: path.join(shots, 'stopped.png'), fullPage: true });
 
+    // a script that needs the box in another link: the banner names the two addresses and waits for the button
+    await tab('scenarier');
+    await page.locator('#scenTable tr.click', { hasText: '11-storning' }).click();
+    await page.waitForFunction(() => document.querySelector('#plan').textContent.includes('box between 192.168.1.1 and 192.168.1.5'));
+    await page.fill('#netName', 'rigg');
+    await page.click('#runBtn');
+    await page.waitForSelector('#moveBar', { state: 'visible' });
+    ok((await text('#moveText')) === 'Please move the box to be between 192.168.1.1 and 192.168.1.5', 'the script asks to move the box: ' + (await text('#moveText')));
+    await page.screenshot({ path: path.join(shots, 'move-box.png') });
+    await page.click('#movedBtn');
+    await page.waitForSelector('#moveBar', { state: 'hidden', timeout: 8000 });
+    await page.waitForFunction(() => document.querySelector('#placeChip').textContent.includes('192.168.1.5'));
+    ok(true, 'after "I moved it" the script goes on and the placement is the new one');
+    await page.click('#stopBtn');
+    await page.waitForFunction(() => document.querySelector('#state').textContent === 'IDLE', null, { timeout: 4000 });
+
     // Esc stops too
     await tab('trafik');
     await page.fill('#netName', 'rigg');

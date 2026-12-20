@@ -195,6 +195,7 @@ def cmd_serve(args) -> int:
             print("The load adapter cannot be one of the bridge ports.", file=sys.stderr)
             return 2
         box = Box(ports[0], ports[1], args.state_dir, test, simulate=args.simulate)
+        box.sim_follows_move = args.simulate
         try:
             box.bridge_up()
         except (BoxError, OSError) as e:
