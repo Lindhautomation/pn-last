@@ -118,7 +118,7 @@ class Cli(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             scen = os.path.join(d, "s.toml")
             with open(scen, "w") as f:
-                f.write('name = "x"\nnetwork = "rigg"\n[[step]]\nmodule = "multicast"\nrate_pct = 50\nhold_s = 5\n')
+                f.write('name = "x"\nnetwork = "rigg"\n[[step]]\nmodule = "multicast"\nrate_pct = 75\nhold_s = 5\n')
             self.assertEqual(cli.main(["validate", scen]), 2)
             self.assertEqual(cli.main(["validate", scen, "--allow-high"]), 0)
             self.assertEqual(cli.main(["run", scen, "--dry-run", os.path.join(d, "o.pcap"), "--log-dir", d]), 2)

@@ -1,0 +1,36 @@
+# Chaos Box scenario 12: rig test 2 of 14 Dec 2026, "outage inside the cable diagnosis".
+# First frame gaps on the link so the analyzer builds a cable diagnosis there, then one silent
+# break long enough for the devices behind the box to drop out, while the gaps go on.
+# Expected by the analyzer (0.2.79): the cable diagnosis on that link is red and starts with the
+# device and the time it lost the connection; each outage is listed once.
+# PROPOSALS by Claude for Mattias to correct: one gap every 5 s, and a break of 2000 ms.
+# Run it from the web page of the box (tab Scenarier). The box must sit in the link under test
+# (in the rig: PROmesh P2 to et200s P1) and its placement must be confirmed. Needs no flags.
+# Answer key: NOT set yet. The expect lines are added together with Mattias after the first rig run.
+name = "Storning: avbrott i kabeldiagnosen"
+network = "rigg"
+
+[[step]]
+name = "fore (ostord)"
+module = "pause"
+hold_s = 120
+
+[[step]]
+name = "ramluckor: 1 var 5:e s"
+hold_s = 180
+disturb = { fault = "gap", level = 1, every_s = 5 }
+
+[[step]]
+name = "tyst avbrott 2000 ms (enheterna faller ur)"
+hold_s = 30
+disturb = { fault = "break", level = 2000 }
+
+[[step]]
+name = "ramluckor fortsatter: 1 var 5:e s"
+hold_s = 180
+disturb = { fault = "gap", level = 1, every_s = 5 }
+
+[[step]]
+name = "efter"
+module = "pause"
+hold_s = 300

@@ -39,14 +39,14 @@ class Scenario(unittest.TestCase):
             sc({"module": "dcp_set", "rate_fps": 1, "hold_s": 1})
 
     def test_load_cap(self):
-        s = sc({**UDP, "rate_pct": 31, "hold_s": 5})
-        self.assertTrue(any("cap 30" in e for e in check_limits(s)))
+        s = sc({**UDP, "rate_pct": 71, "hold_s": 5})
+        self.assertTrue(any("cap 70" in e for e in check_limits(s)))
         self.assertEqual(check_limits(s, allow_high=True), [])
-        self.assertEqual(check_limits(sc({**UDP, "rate_pct": 30, "hold_s": 5})), [])
+        self.assertEqual(check_limits(sc({**UDP, "rate_pct": 70, "hold_s": 5})), [])
 
     def test_streams_add_up(self):
-        s = sc({"hold_s": 5, "streams": [{**UDP, "rate_pct": 20}, {"module": "multicast", "rate_pct": 15}]})
-        self.assertTrue(any("35.0 %" in e for e in check_limits(s)))
+        s = sc({"hold_s": 5, "streams": [{**UDP, "rate_pct": 40}, {"module": "multicast", "rate_pct": 35}]})
+        self.assertTrue(any("75.0 %" in e for e in check_limits(s)))
 
     def test_over_link_never_allowed(self):
         s = sc({**UDP, "rate_pct": 120, "hold_s": 5})
@@ -84,7 +84,7 @@ class Scenario(unittest.TestCase):
     def test_defaults_are_the_proposed_ones(self):
         d = DEFAULT_LIMITS
         self.assertEqual((d.max_pct, d.dcp_fps, d.arp_fps, d.step_s, d.run_s, d.deadman_s),
-                         (30, 200, 1000, 60, 900, 5))
+                         (70, 200, 1000, 60, 900, 5))
 
 
 if __name__ == "__main__":

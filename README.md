@@ -17,6 +17,14 @@ diagnosis rules of Profinet-analys. Besides the net load, `pnlast serve --bridge
   confirmation and refuses to start when the neighbours have changed
 - disturbances on the bridged link: deleted frames (%), silent break (ms, how often) and jitter (µs), per
   direction, with limits, time limit and dead-man (`pnlast/disturb.py`, Linux `netem`)
+- from 0.3.1: exact frame gaps, N cyclic frames in a row for every device, M times per hour, which is what
+  the analyzer counts (kernel filter `pnlast/bpf/gap.c`, built file `gap.o` in the repo, loaded with `tc`;
+  alarms, DCP, LLDP and IP pass untouched)
+- from 0.3.1: the knobs carry the analyzer's limits as marks (`MARKS` in `pnlast/faults.py`, read from
+  Profinet-analys 0.2.81). The analyzer is the source: when a limit changes there, change it here
+- from 0.3.1: control of the shield current injector clamp (`pnlast/clamp.py`): level in mA, ramp, hold loop
+  on the measured value, relay as hard stop. Only the simulated injector exists; a real box says
+  "injector not connected" until the hardware side is written (step 3)
 - first-day tests on a bench loop, started with buttons and saved as yes or no (`pnlast/firsttest.py`)
 - the web page in four tabs (Trafik, Scenarier, Hälsa, Logg)
 
@@ -105,7 +113,7 @@ including FCS (like switch octet counters). % is of the scenario's `reference_li
 
 | Lock | Default | Raise with |
 | --- | --- | --- |
-| Total average load | 30 % of the reference link | `--allow-high` (100 %) |
+| Total average load | 70 % of the reference link | `--allow-high` (100 %) |
 | DCP Identify | 200 frames/s | `--allow-high` (5000/s) |
 | ARP | 1000 frames/s | `--allow-high` (20000/s) |
 | Step with traffic | 60 s | `--allow-high` (600 s) |

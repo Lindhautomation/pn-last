@@ -18,10 +18,16 @@ import threading
 import time
 from datetime import datetime
 
-from . import VERSION
+import struct
+
+from . import VERSION, bpfmap
 from .box import Box, BoxError
+from .clamp import Clamp
 from .engine import Stop, StepLog
-from .faults import DIRECTIONS, FAULTS, LIMITS, DisturbLimits, check_request, describe  # noqa: F401
+from .faults import ANALYZER, DIRECTIONS, FAULTS, LIMITS, MARKS, ON_LINK, DisturbLimits, check_request, describe  # noqa: F401
+
+GAP_OBJ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bpf", "gap.o")
+GAP_MAPS = ("cb_gap_cfg", "cb_gap_stat", "cb_gap_flow")
 
 
 class Tc:
@@ -62,6 +68,61 @@ class Tc:
     def clear(self, dev: str) -> None:
         self.active.pop(dev, None)
         self._run("qdisc", "del", "dev", dev, "root", check=False)
+        self._run("qdisc", "del", "dev", dev, "clsact", check=False)
+
+    # ---- exact frame gaps: the kernel filter pnlast/bpf/gap.c on the outgoing side of a port
+    def gap_load(self, dev: str) -> None:
+        self._run("qdisc", "replace", "dev", dev, "clsact")
+        self._run("filter", "replace", "dev", dev, "egress", "prio", "1", "handle", "1", "bpf", "da", "obj", GAP_OBJ, "sec", "tc")
+        self.active[dev] = ["gap"]
+
+    def gap_set(self, gen: int, n: int) -> None:
+        """New event number: every flow loses its next n frames. n = 0 switches the filter off."""
+        self.gap_gen = (gen, n)
+        if self.simulate:
+            return
+        m = bpfmap.Map("cb_gap_cfg")
+        try:
+            m.update(struct.pack("I", 0), struct.pack("II", gen & 0xFFFFFFFF, n))
+        finally:
+            m.close()
+
+    def gap_stats(self) -> dict:
+        if self.simulate:
+            return {}
+        try:
+            m = bpfmap.Map("cb_gap_stat")
+        except OSError:
+            return {}
+        try:
+            return {"deleted": struct.unpack("Q", m.lookup(struct.pack("I", 0), 8))[0],
+                    "cyclic_frames": struct.unpack("Q", m.lookup(struct.pack("I", 1), 8))[0]}
+        finally:
+            m.close()
+
+    def gap_unload(self) -> None:
+        if not self.simulate:
+            bpfmap.unpin(*GAP_MAPS)
+
+    def gap_available(self) -> tuple[bool, str]:
+        """Can the frame gap filter be loaded here? Tried on a throw-away virtual port."""
+        if self.simulate:
+            return True, ""
+        name = "cbprobe0"
+        try:
+            subprocess.run(["ip", "link", "del", name], capture_output=True, timeout=5)
+            r = subprocess.run(["ip", "link", "add", name, "type", "veth", "peer", "name", "cbprobe1"], capture_output=True, text=True, timeout=5)
+            if r.returncode != 0:
+                return False, "cannot create a test port: " + r.stderr.strip()
+            self.gap_load(name)
+            self.gap_set(0, 0)
+            return True, ""
+        except (BoxError, OSError, subprocess.SubprocessError) as e:
+            return False, "the frame gap filter cannot be loaded: " + str(e)[-300:]
+        finally:
+            self.active.pop(name, None)
+            subprocess.run(["ip", "link", "del", name], capture_output=True)
+            self.gap_unload()
 
     def available(self) -> tuple[bool, str]:
         """Can netem be used here? Tried on a throw-away virtual port, never on a real one."""
@@ -83,8 +144,9 @@ class Tc:
 
 
 class Disturber:
-    def __init__(self, box: Box, log_dir: str, tc: Tc | None = None):
+    def __init__(self, box: Box, log_dir: str, tc: Tc | None = None, clamp: Clamp | None = None):
         self.box = box
+        self.clamp = clamp or Clamp(box.simulate)
         self.log_dir = log_dir
         self.tc = tc or Tc(box.simulate)
         self.lock = threading.Lock()
@@ -93,6 +155,7 @@ class Disturber:
         self.current: dict = {}
         self.last: dict = {}
         self.netem_ok, self.netem_problem = self.tc.available()
+        self.gap_ok, self.gap_problem = self.tc.gap_available()
         self.clear_all()
 
     # ------------------------------------------------------------
@@ -107,6 +170,8 @@ class Disturber:
                 self.tc.clear(p)
             except (BoxError, OSError, subprocess.SubprocessError):
                 pass
+        self.tc.gap_unload()
+        self.clamp.off()
 
     @property
     def running(self) -> bool:
@@ -120,9 +185,13 @@ class Disturber:
         with self.lock:
             if self.running:
                 raise BoxError("a disturbance is already running: stop it first")
-            if not self.netem_ok:
+            if d["fault"] in ("drop", "break", "jitter") and not self.netem_ok:
                 raise BoxError("this box cannot disturb yet: " + self.netem_problem)
-            if check_placement:
+            if d["fault"] == "gap" and not self.gap_ok:
+                raise BoxError("this box cannot make exact frame gaps: " + self.gap_problem)
+            if d["fault"] == "shield" and not self.clamp.connected:
+                raise BoxError("the injector clamp is not connected to this box (it comes in step 3)")
+            if check_placement and d["fault"] in ON_LINK:
                 self.box.check_placement()
             base = ""
             if own_log:
@@ -143,7 +212,7 @@ class Disturber:
             return {"ok": True, "base": base, "text": self.current["text"]}
 
     def _run(self, d: dict, log: StepLog, stop: Stop, own_log: bool = True, step: int | None = None) -> None:
-        ports = self.ports(d["direction"])
+        ports = self.ports(d["direction"]) if d["fault"] in ON_LINK else []
         t_end = time.monotonic() + d["time_s"]
         result = "completed"
         try:
@@ -161,6 +230,34 @@ class Disturber:
                 for p in ports:
                     self.tc.netem(p, ["slot", f"{low:g}us", f"{d['level']:g}us"])
                 stop.wait(d["time_s"])
+            elif d["fault"] == "gap":
+                # the filter is loaded switched off, then each event is one new event number
+                self.tc.gap_unload()
+                for p in ports:
+                    self.tc.gap_load(p)
+                gen = int(time.time()) & 0x7FFFFFFF
+                self.tc.gap_set(gen, 0)
+                while not stop.is_set() and time.monotonic() < t_end:
+                    t0 = time.monotonic()
+                    gen += 1
+                    self.tc.gap_set(gen, int(d["level"]))
+                    self.current["breaks"] += 1
+                    log.write("gap_event", number=self.current["breaks"], frames_in_a_row=int(d["level"]))
+                    if not d["every_s"]:
+                        stop.wait(min(2.0, max(0.0, t_end - t0)))   # time for every flow to lose its frames
+                        break
+                    stop.wait(max(0.0, min(t0 + d["every_s"], t_end) - time.monotonic()))
+            elif d["fault"] == "shield":
+                self.clamp.start(d["level"])
+                t_log = 0.0
+                while not stop.is_set() and time.monotonic() < t_end:
+                    stop.wait(0.2)
+                    self.current["measured_ma"] = self.clamp.measured_ma
+                    if not self.clamp.on:
+                        raise BoxError(self.clamp.problem or "the injector stopped")
+                    if time.monotonic() - t_log >= 1.0:
+                        t_log = time.monotonic()
+                        log.write("shield_ma", asked=d["level"], measured=round(self.clamp.measured_ma, 1))
             else:
                 while not stop.is_set() and time.monotonic() < t_end:
                     t0 = time.monotonic()
@@ -183,7 +280,9 @@ class Disturber:
             stop.set(f"error: {e}")
             log.write("error", message=str(e))
         finally:
-            stats = {p: self.tc.stats(p) for p in ports} if d["fault"] != "break" else {}
+            stats = {p: self.tc.stats(p) for p in ports} if d["fault"] in ("drop", "jitter") else {}
+            if d["fault"] == "gap":
+                stats = self.tc.gap_stats()
             self.clear_all()
             log.write("disturb_stop", result=result, reason=stop.reason, counted=stats,
                       **({} if step is None else {"step": step}))
@@ -206,6 +305,8 @@ class Disturber:
         cur = dict(self.current)
         return {"running": self.running, "current": cur, "last": self.last,
                 "netem_ok": self.netem_ok, "netem_problem": self.netem_problem,
+                "gap_ok": self.gap_ok, "gap_problem": self.gap_problem, "clamp": self.clamp.status(),
+                "analyzer": ANALYZER, "marks": MARKS,
                 "faults": {k: {"unit": u, "meaning": m, "rules": r} for k, (u, m, r) in FAULTS.items()},
                 "limits": LIMITS.__dict__}
 

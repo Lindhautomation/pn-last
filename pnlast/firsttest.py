@@ -25,13 +25,15 @@ TESTS = {
     "drop": ("Deleted frames 10 %", "With 10 % set, between 7 and 13 % of the probe frames are lost."),
     "break": ("Silent break 200 ms", "One break of 200 ms deletes 150 to 300 probe frames in a row."),
     "jitter": ("Jitter 2000 µs", "The delay spreads 800 to 3500 µs, nothing lost, nothing out of order."),
+    "gapfilter": ("Frame gap function", "The kernel filter for exact frame gaps can be loaded."),
+    "gap": ("Frame gaps 3 in a row", "Once a second exactly 3 probe frames in a row are deleted, nothing else."),
 }
 NOT_BUILT = {
-    "exact_gaps": "Exactly N frames in a row deleted (kernel filter, next step)",
+    "shield": "Shield current from the injector clamp (control is built, the injector comes in step 3)",
     "error_frames": "Frames with a wrong checksum (needs the driver change, decided after this day)",
     "link_down": "Real link down and speed change",
 }
-NEEDS_LOOP = {"transparent", "lldp", "drop", "break", "jitter"}
+NEEDS_LOOP = {"transparent", "lldp", "drop", "break", "jitter", "gap"}
 
 
 class FirstTests:
@@ -139,13 +141,13 @@ class FirstTests:
     def _t_netem(self):
         return self.dist.netem_ok, {"problem": self.dist.netem_problem}
 
-    def _with_fault(self, fault: dict, delay_s: float = 0.0):
+    def _with_fault(self, fault: dict, delay_s: float = 0.0, count: int = 2000):
         fault = {"direction": "both", "time_s": 30, **fault}
         if delay_s:
             threading.Timer(delay_s, lambda: self.dist.start(dict(fault), check_placement=False)).start()
         else:
             self.dist.start(dict(fault), check_placement=False)
-        r = self._probe(fault)
+        r = self._probe(fault, count)
         self.dist.request_stop("test ended")
         self.dist.join(3)
         return r
@@ -161,3 +163,10 @@ class FirstTests:
     def _t_jitter(self):
         r = self._with_fault({"fault": "jitter", "level": 2000})
         return (r["lost"] == 0 and r["out_of_order"] == 0 and 800 <= r.get("spread_us", 0) <= 3500), r
+
+    def _t_gapfilter(self):
+        return self.dist.gap_ok, {"problem": self.dist.gap_problem}
+
+    def _t_gap(self):
+        r = self._with_fault({"fault": "gap", "level": 3, "every_s": 1}, count=4000)
+        return r["gap_lengths"] == [3] and 3 <= r["gaps"] <= 5 and r["out_of_order"] == 0, r

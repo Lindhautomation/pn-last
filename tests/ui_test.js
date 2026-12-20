@@ -58,15 +58,36 @@ const ok = (c, m) => { console.log((c ? 'OK  ' : 'FEL ') + m); if (!c) fails++; 
     await page.waitForFunction(() => document.querySelector('#firstMsg').textContent.includes('bench loop'));
     ok(true, 'first-day test refused until the bench loop is confirmed');
     await page.check('#benchOk');
-    for (const t of ['bridge', 'transparent', 'lldp', 'netem', 'drop', 'break', 'jitter']) {
+    for (const t of ['bridge', 'transparent', 'lldp', 'netem', 'drop', 'break', 'jitter', 'gapfilter', 'gap']) {
       await page.click(`#firstTable button[data-test="${t}"]`);
       await page.waitForFunction(id => { const b = document.querySelector(`#firstTable button[data-test="${id}"]`); return b && !b.disabled && b.closest('tr').querySelector('.pill.yes'); }, t, { timeout: 8000 });
     }
-    ok((await page.locator('#firstTable .pill.yes').count()) === 7, 'seven first-day tests run from buttons, all yes (simulated box)');
+    ok((await page.locator('#firstTable .pill.yes').count()) === 9, 'nine first-day tests run from buttons, all yes (simulated box)');
     await page.screenshot({ path: path.join(shots, 'halsa.png'), fullPage: true });
 
     // Trafik: a silent break with the three knobs, stopped with the same button
     await tab('trafik');
+    // frame gaps: frames in a row and times per hour, with the analyzer's limits as marks
+    await page.click('#faultCards [data-fault="gap"]');
+    ok(await page.locator('#dHourRow').isVisible() && !(await page.locator('#dEveryRow').isVisible()), 'frame gaps are set per hour');
+    await page.waitForFunction(() => document.querySelectorAll('#dMarks .mark').length === 3);
+    ok((await text('#dMarks')).includes('2 gaps in a row'), 'the marks name the analyzer limits: ' + (await text('#dMarks')));
+    await page.click('#dMarks .mark.red');
+    ok((await page.inputValue('#dLevel')) === '2', 'a click on a mark sets the level to that limit');
+    await page.fill('#dHour', '10');
+    ok((await text('#dMarks')).includes('20 missing frames per hour'), 'frames per hour are worked out');
+    await page.click('#faultCards [data-fault="jitter"]');
+    ok((await text('#dMarks')).includes('1000 µs') && (await text('#dMarks')).includes('2000 µs'), 'jitter marks at 50 and 100 % of a 2 ms cycle');
+    // shield current: the control is there, with the simulated injector
+    await page.click('#faultCards [data-fault="shield"]');
+    ok((await text('#dMarks')).includes('30 mA') && (await text('#dMarks')).includes('100 mA'), 'shield current marks at 30 and 100 mA');
+    ok(!(await page.locator('#dDir').isVisible()), 'no direction for shield current');
+    await page.fill('#dLevel', '40'); await page.fill('#dTime', '30');
+    await page.click('#distBtn');
+    await page.waitForFunction(() => /measured (3[6-9]|4[0-4]) mA/.test(document.querySelector('#distNow').textContent), null, { timeout: 12000 });
+    ok(true, 'the measured shield current reaches the asked level');
+    await page.click('#stopBtn');
+    await page.waitForFunction(() => document.querySelector('#distBtn').textContent === 'START', null, { timeout: 4000 });
     await page.click('#faultCards [data-fault="break"]');
     ok(await page.locator('#dEveryRow').isVisible(), 'HUR OFTA is shown for the silent break');
     await page.fill('#dLevel', '300'); await page.fill('#dEvery', '2'); await page.fill('#dTime', '60');

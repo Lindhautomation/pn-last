@@ -1,0 +1,46 @@
+# Chaos Box scenario 11: rig test 6 of 14 Dec 2026, "watchdog too high", which the bit destroyer
+# could not do (it hits single frames at random). Three short rounds of 4 frames in a row with a
+# pause between, so more than 3 gaps in a row without an outage.
+# Needs a device behind the box whose watchdog is set higher than 4 cycles, otherwise it drops out
+# at the first round (which is then the result). Expected by the analyzer (0.2.78 decision):
+# watchdog "too high" yellow after the first round and red after the third.
+# Run it from the web page of the box (tab Scenarier). The box must sit in the link under test
+# and its placement must be confirmed. Needs no flags.
+# Answer key: NOT set yet. The expect lines are added together with Mattias after the first rig run.
+name = "Storning: watchdog, 4 ramluckor i rad i tre omgangar"
+network = "rigg"
+
+[[step]]
+name = "fore (ostord)"
+module = "pause"
+hold_s = 120
+
+[[step]]
+name = "omgang 1: 4 i rad"
+hold_s = 30
+disturb = { fault = "gap", level = 4 }
+
+[[step]]
+name = "paus"
+module = "pause"
+hold_s = 150
+
+[[step]]
+name = "omgang 2: 4 i rad"
+hold_s = 30
+disturb = { fault = "gap", level = 4 }
+
+[[step]]
+name = "paus"
+module = "pause"
+hold_s = 150
+
+[[step]]
+name = "omgang 3: 4 i rad"
+hold_s = 30
+disturb = { fault = "gap", level = 4 }
+
+[[step]]
+name = "efter"
+module = "pause"
+hold_s = 180

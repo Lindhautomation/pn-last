@@ -63,6 +63,9 @@
   .knob b { font-size:12px; letter-spacing:.06em; color:var(--muted); }
   .knob input[type=range] { width:100%; }
   .knob input[type=number] { width:70px; }
+  .marks { margin:-4px 0 8px 90px; font-size:12px; color:var(--muted); display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+  .mark { padding:1px 8px; border-radius:10px; background:#eceff3; color:#20262d; cursor:pointer; border:0; font-size:12px; }
+  .mark.yellow { background:#fdf0c4; } .mark.red { background:#fde2e2; color:var(--red); }
   #distBtn { font-size:17px; font-weight:700; padding:12px 28px; border:0; border-radius:8px; background:var(--red); color:#fff; }
   #distBtn.stop { background:#20262d; }
   .pill { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; font-weight:600; background:#eceff3; }
@@ -100,10 +103,15 @@
       <div class="cards" id="faultCards">
         <button class="card on" data-fault="drop"><b>Deleted frames</b><span class="muted">A share of the frames is deleted at random, as on a bad cable.</span></button>
         <button class="card" data-fault="break"><b>Silent break</b><span class="muted">Everything is deleted for a short time. The link stays up.</span></button>
+        <button class="card" data-fault="gap"><b>Frame gaps</b><span class="muted">An exact number of cyclic frames in a row is deleted for every device, so many times per hour. This is what the analyzer counts.</span></button>
         <button class="card" data-fault="jitter"><b>Jitter</b><span class="muted">Frames are held back a random time.</span></button>
+        <button class="card" data-fault="shield"><b>Shield current</b><span class="muted">The injector clamp drives a current through the cable shield.</span><span class="muted" id="clampNote"></span></button>
       </div>
       <div class="knob"><b>NIVÅ</b><input type="range" id="dLevelR"><span><input type="number" id="dLevel" step="any"> <span id="dUnit"></span></span></div>
+      <div class="marks" id="dMarks"></div>
+      <div class="knob" id="dCycleRow" style="display:none"><b>CYKEL</b><span class="muted">Cycle time of the devices, so the level can be shown in % of the cycle as the analyzer does.</span><span><input type="number" id="dCycle" step="any" min="0.25" value="2"> ms</span></div>
       <div class="knob" id="dEveryRow"><b>HUR OFTA</b><input type="range" id="dEveryR" min="0" max="60" step="0.5"><span><input type="number" id="dEvery" step="any" min="0"> s <span class="muted">(0 = once)</span></span></div>
+      <div class="knob" id="dHourRow" style="display:none"><b>HUR OFTA</b><input type="range" id="dHourR" min="0" max="120" step="1"><span><input type="number" id="dHour" step="any" min="0"> per hour <span class="muted">(0 = once)</span></span></div>
       <div class="knob"><b>TID</b><input type="range" id="dTimeR" min="5" max="900" step="5"><span><input type="number" id="dTime" min="1" max="900"> s</span></div>
       <div class="row">
         <label>Direction <select id="dDir"><option value="both">both directions</option><option value="to_devices">towards the devices</option><option value="to_plc">towards the PLC</option></select></label>
@@ -433,23 +441,52 @@ $("placeChip").onclick = () => showTab("halsa");
 // ---------------------------------------------------------------- disturbance (Trafik)
 const KNOBS = { drop: { unit: "%", min: 0.1, max: 100, step: 0.1, def: 1 },
                 break: { unit: "ms", min: 10, max: 10000, step: 10, def: 200 },
-                jitter: { unit: "µs", min: 50, max: 50000, step: 50, def: 500 } };
+                jitter: { unit: "µs", min: 50, max: 50000, step: 50, def: 500 },
+                gap: { unit: "frames in a row", min: 1, max: 10, step: 1, def: 1 },
+                shield: { unit: "mA", min: 5, max: 150, step: 1, def: 20 } };
+// The limits of the analyzer, shown under the level. They come from the box (pnlast/faults.py).
+function showMarks() {
+  const m = status && status.box && status.box.marks, el = $("dMarks");
+  if (!m) { el.innerHTML = ""; return; }
+  const chip = (value, [lim, col, what], unit) =>
+    `<button class="mark ${col}" data-v="${value}" title="Set the level to this limit">${esc(String(value))} ${unit}: ${esc(what)}</button>`;
+  let h = "";
+  if (fault === "gap") {
+    h = m.gap.level.map(x => chip(x[0], x, "in a row")).join("");
+    const n = Number($("dLevel").value), ph = Number($("dHour").value);
+    h += `<span>${ph ? `= ${n * ph} missing frames per hour and device (analyzer: red from ${m.gap.frames_per_hour[0][0]})` : ""}</span>`;
+  } else if (fault === "shield") h = m.shield.level.map(x => chip(x[0], x, "mA")).join("");
+  else if (fault === "jitter") {
+    const cyc = Number($("dCycle").value) || 2;
+    h = m.jitter.pct_of_cycle.map(x => chip(Math.round(x[0] * cyc * 10), x, "µs")).join("") +
+        `<span>now ${Math.round(Number($("dLevel").value) / (cyc * 10))} % of a ${cyc} ms cycle</span>`;
+  } else if (fault === "drop") h = `<span>The analyzer has no limit in %. It counts frame gaps: use "Frame gaps" to hit its limits exactly.</span>`;
+  else if (fault === "break") h = `<span>A break longer than 3 cycles passes the PLC watchdog (default) and the device drops out.</span>`;
+  el.innerHTML = (h ? `<span>Analyzer limits (${esc(status.box.analyzer)}):</span>` : "") + h;
+  for (const b of el.querySelectorAll(".mark")) b.onclick = () => { $("dLevel").value = $("dLevelR").value = b.dataset.v; showMarks(); };
+}
 let fault = "drop";
 function link(range, num) { range.oninput = () => { num.value = range.value; }; num.oninput = () => { range.value = num.value; }; }
-link($("dLevelR"), $("dLevel")); link($("dEveryR"), $("dEvery")); link($("dTimeR"), $("dTime"));
+link($("dLevelR"), $("dLevel")); link($("dEveryR"), $("dEvery")); link($("dTimeR"), $("dTime")); link($("dHourR"), $("dHour"));
+for (const id of ["dLevelR", "dLevel", "dHourR", "dHour", "dCycle"]) $(id).addEventListener("input", () => showMarks());
 function pickFault(f) {
   fault = f; const k = KNOBS[f];
   for (const c of document.querySelectorAll("#faultCards .card")) c.classList.toggle("on", c.dataset.fault === f);
   for (const el of [$("dLevelR"), $("dLevel")]) { el.min = k.min; el.max = k.max; el.step = k.step; el.value = k.def; }
   $("dUnit").textContent = k.unit;
   $("dEveryRow").style.display = f === "break" ? "" : "none";
+  $("dHourRow").style.display = f === "gap" ? "" : "none";
+  $("dCycleRow").style.display = f === "jitter" ? "" : "none";
+  $("dDir").parentElement.style.display = f === "shield" ? "none" : "";
+  showMarks();
 }
 for (const c of document.querySelectorAll("#faultCards .card")) c.onclick = () => pickFault(c.dataset.fault);
-pickFault("drop"); $("dEvery").value = $("dEveryR").value = 10; $("dTime").value = $("dTimeR").value = 60;
+pickFault("drop"); $("dEvery").value = $("dEveryR").value = 10; $("dTime").value = $("dTimeR").value = 60; $("dHour").value = $("dHourR").value = 6;
 
 $("distBtn").onclick = async () => {
   if (status && status.box && status.box.disturbing) return stopNow();
-  const j = await api("/api/disturb", { fault, level: Number($("dLevel").value), every_s: Number($("dEvery").value),
+  const j = await api("/api/disturb", { fault, level: Number($("dLevel").value), every_s: fault === "break" ? Number($("dEvery").value) : 0,
+                                        per_hour: fault === "gap" ? Number($("dHour").value) : 0,
                                         time_s: Number($("dTime").value), direction: $("dDir").value });
   $("distMsg").innerHTML = j.ok ? `<span class="okc">Started: ${esc(j.text)}</span>` : `<span class="err">Not started: ${esc(j.error || "no answer")}</span>`;
   poll();
@@ -464,8 +501,11 @@ function showBoxStatus(b) {
   chip.className = b.placement_ok ? "ok" : "bad";
   $("dstate").style.display = b.disturbing ? "inline-block" : "none";
   $("distBtn").textContent = b.disturbing ? "STOP" : "START"; $("distBtn").className = b.disturbing ? "stop" : "";
-  const d = b.disturbance, L = b.last_disturbance;
-  $("distNow").textContent = b.disturbing && d.text ? `${d.text} · ${fmtS(status.now - d.started)} / ${fmtS(d.time_s)}`
+  const d = b.disturbance, L = b.last_disturbance, c = b.clamp || {};
+  $("clampNote").textContent = c.connected ? (c.backend === "simulated" ? " Simulated injector." : "") : " Injector not connected: comes in step 3.";
+  if (!$("dMarks").innerHTML) showMarks();
+  $("distNow").textContent = b.disturbing && d.text ? `${d.text} · ${fmtS(status.now - d.started)} / ${fmtS(d.time_s)}` +
+      (d.fault === "shield" ? ` · measured ${Math.round(d.measured_ma || 0)} mA` : d.fault === "gap" ? ` · ${d.breaks} event${d.breaks === 1 ? "" : "s"}` : "")
     : L && L.text ? `Last: ${L.text} · ${L.result}${L.reason ? " (" + L.reason + ")" : ""}` : "";
 }
 
@@ -490,6 +530,7 @@ async function loadBox() {
     <td>${p.rx_packets} / ${p.tx_packets}</td><td>${p.rx_errors + p.tx_errors + p.rx_crc_errors}</td></tr>`;
   $("healthBody").innerHTML = `<div class="kv"><div><span>Bridge up</span>${yn(j.bridge.up)}</div><div><span>LLDP passes</span>${yn(j.bridge.lldp_passes)}</div>
     <div><span>Bridge without address</span>${yn(!j.bridge.has_address)}</div><div><span>Disturbance function</span>${yn(j.disturb.netem_ok)}</div>
+    <div><span>Frame gap function</span>${yn(j.disturb.gap_ok)}</div><div><span>Injector clamp</span><b>${j.disturb.clamp.connected ? esc(j.disturb.clamp.backend) : "not connected (step 3)"}</b></div>
     <div><span>Version</span><b>${esc(status ? status.version : "")}${j.simulate ? " · simulated box" : ""}</b></div>
     <div><span>Clock of the box (UTC)</span><b>${status ? new Date(status.now * 1000).toISOString().slice(0, 19).replace("T", " ") : ""}</b></div></div>
     <table><tr><th></th><th>Port</th><th>Link</th><th>Speed</th><th>Frames in / out</th><th>Errors</th></tr>

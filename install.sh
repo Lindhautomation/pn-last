@@ -67,7 +67,7 @@ WorkingDirectory=$HERE
 ExecStartPre=/bin/sh -c 'for p in \${PORT_LOAD} \${PORT_TEST_RECV}; do ip addr flush dev \$\$p; ip link set \$\$p up; done'
 ExecStart=/usr/bin/python3 -m pnlast serve --bridge \${PORT_PLC},\${PORT_DEVICES} --adapter \${PORT_LOAD} --test-ports \${PORT_LOAD},\${PORT_TEST_RECV} --token \${TOKEN} --port \${PORT} --log-dir /var/lib/chaosbox/logs --state-dir /var/lib/chaosbox/state
 # whatever happens to the program, no disturbance may stay on the link
-ExecStopPost=/bin/sh -c 'tc qdisc del dev \${PORT_PLC} root 2>/dev/null; tc qdisc del dev \${PORT_DEVICES} root 2>/dev/null; true'
+ExecStopPost=/bin/sh -c 'for p in \${PORT_PLC} \${PORT_DEVICES}; do tc qdisc del dev \$\$p root 2>/dev/null; tc qdisc del dev \$\$p clsact 2>/dev/null; done; true'
 Restart=always
 RestartSec=2
 
