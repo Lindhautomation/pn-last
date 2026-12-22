@@ -440,6 +440,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _on_service_port(self) -> bool:
+        try:
+            return bool(self.service_addr) and self.connection.getsockname()[0] == self.service_addr
+        except OSError:
+            return False
+
     def _authorized(self, q) -> bool:
         if not self.token:
             return True
@@ -463,6 +469,16 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(u.query)
         path = u.path
         if path in ("/", "/index.html"):
+            # The service port (USB network adapter with a fixed address, Mattias 22 Dec 2026): a laptop
+            # on a cable there always gets the page with its access code, so a lost address is no problem.
+            # Whoever can plug a cable into the box is trusted with it.
+            if self.token and not self._authorized(q) and self._on_service_port():
+                self.send_response(302)
+                self.send_header("Location", f"/?token={self.token}")
+                self.send_header("Content-Length", "0")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
             with open(os.path.join(WEB_DIR, "index.html"), "rb") as f:
                 return self._send(200, f.read(), "text/html")
         if not self._authorized(q):
@@ -570,8 +586,9 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, {"error": "not found"})
 
 
-def make_server(ctl: Controller, host: str, port: int, token: str | None) -> ThreadingHTTPServer:
-    handler = type("PnHandler", (Handler,), {"ctl": ctl, "token": token})
+def make_server(ctl: Controller, host: str, port: int, token: str | None,
+                service_addr: str | None = None) -> ThreadingHTTPServer:
+    handler = type("PnHandler", (Handler,), {"ctl": ctl, "token": token, "service_addr": service_addr})
     srv = ThreadingHTTPServer((host, port), handler)
     srv.daemon_threads = True
     return srv

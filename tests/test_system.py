@@ -95,6 +95,19 @@ class Sys(unittest.TestCase):
         self.assertIsNone(s.ports_view()["ports"][0]["changed_s"])
         with self.assertRaises(BoxError):                                             # started by hand: no restart
             s.power("restart")
+        # a USB network adapter is the service port: shown, but never given a PROFINET role
+        os.makedirs(os.path.join(net, "enx0011", "device"))
+        for f, t in (("carrier", "1"), ("address", "00:11:22:33:44:55"), ("speed", "1000"), ("device/modalias", "usb:v0BDAp8153")):
+            with open(os.path.join(net, "enx0011", *f.split("/")), "w") as fh:
+                fh.write(t + "\n")
+        s2 = System(os.path.join(self.tmp.name, "s4"), conf_path=conf, sys_net=net, service_addr="192.168.77.1")
+        self.assertEqual([(p["name"], p["usb"]) for p in s2.ports_view()["ports"]],
+                         [("enp1s0", False), ("enp2s0", False), ("enx0011", True)])
+        sv = s2.service_view()
+        self.assertEqual((sv["url"], sv["adapters"]), ("http://192.168.77.1:8470/", [{"name": "enx0011", "link": True}]))
+        with self.assertRaises(BoxError):
+            s2.set_ports({"PORT_PLC": "enx0011", "PORT_DEVICES": "enp1s0", "PORT_LOAD": "enp2s0", "PORT_TEST_RECV": "x"})
+        self.assertFalse(s.service_view()["configured"])                              # no service address given
 
     def test_clock(self):
         self.assertEqual(self.sys.clock_view()["state"], "none")
@@ -226,6 +239,36 @@ class OverThePage(unittest.TestCase):
                 return r.status, (json.loads(b) if r.headers.get("Content-Type", "").startswith("application/json") else b)
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
+
+    def test_service_port_gives_the_page_with_its_access_code(self):
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k):
+                return None
+        opener = urllib.request.build_opener(NoRedirect)
+        # this server has no service port: the page comes without the code, and the API stays closed
+        with opener.open(self.base + "/", timeout=5) as r:
+            self.assertEqual(r.status, 200)
+        self.assertEqual(self.call("/api/status", token="")[0], 401)
+        # a server whose service address is the one the laptop is connected to
+        srv = make_server(self.ctl, "127.0.0.1", 0, TOKEN, service_addr="127.0.0.1")
+        threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        try:
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                opener.open(base + "/", timeout=5)
+            self.assertEqual(e.exception.code, 302)
+            self.assertEqual(e.exception.headers["Location"], f"/?token={TOKEN}")
+            e.exception.close()
+            with opener.open(base + f"/?token={TOKEN}", timeout=5) as r:      # with the code: the page, no loop
+                self.assertEqual(r.status, 200)
+            req = urllib.request.Request(base + "/api/status")                  # the API itself still needs the code
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                opener.open(req, timeout=5)
+            self.assertEqual(e.exception.code, 401)
+            e.exception.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
     def test_all_of_it(self):
         code, j = self.call("/api/system")

@@ -28,7 +28,9 @@ apt-get install -y -q python3 python3-tomli iproute2 ethtool avahi-daemon "linux
 echo "2/4 Settings ..."
 if [ ! -f "$CONF" ]; then
     # the four wired ports in the order the system numbers them (enp1s0 ... on this computer)
-    set -- $(ls /sys/class/net | grep -E '^(en|eth)' | sort | head -4)
+    # (a USB network adapter is the service port and is left out)
+    set -- $(for n in $(ls /sys/class/net | grep -E '^(en|eth)' | sort); do
+                 grep -q '^usb:' "/sys/class/net/$n/device/modalias" 2>/dev/null || echo "$n"; done | head -4)
     if [ $# -lt 4 ]; then
         echo "Found only $# wired ports ($*). Write the port names in $CONF by hand and run the script again."
         printf 'PORT_PLC=\nPORT_DEVICES=\nPORT_LOAD=\nPORT_TEST_RECV=\nTOKEN=%s\nPORT=8470\n' \
@@ -45,10 +47,37 @@ PORT_TEST_RECV=$4
 # the access token is part of the address of the web page
 TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(9))')
 PORT=8470
+# the service port: a USB network adapter gets this fixed address (see below)
+SERVICE_ADDR=192.168.77.1
 CONFEOF
     chmod 600 "$CONF"
 fi
 . "$CONF"
+SERVICE_ADDR=${SERVICE_ADDR:-192.168.77.1}
+grep -q '^SERVICE_ADDR=' "$CONF" || echo "SERVICE_ADDR=$SERVICE_ADDR" >> "$CONF"
+# Service port (Mattias 22 Dec 2026): any USB network adapter plugged into the box gets a fixed address
+# and hands the laptop on its cable an address, so the page is always reachable there without WiFi.
+# Nothing is routed between this port and any other.
+cat > /etc/systemd/network/10-chaosbox-service.network <<NETEOF
+[Match]
+Type=ether
+Property=ID_BUS=usb
+
+[Network]
+Address=$SERVICE_ADDR/24
+DHCPServer=yes
+LinkLocalAddressing=no
+ConfigureWithoutCarrier=yes
+IPForward=no
+
+[DHCPServer]
+PoolOffset=10
+PoolSize=20
+EmitDNS=no
+EmitRouter=no
+NETEOF
+systemctl enable --now systemd-networkd >/dev/null 2>&1 || echo "Note: systemd-networkd could not be started, so the service port has no address yet."
+networkctl reload 2>/dev/null || true
 for p in "$PORT_PLC" "$PORT_DEVICES" "$PORT_LOAD" "$PORT_TEST_RECV"; do
     [ -d "/sys/class/net/$p" ] || { echo "Port '$p' in $CONF does not exist."; exit 1; }
 done
@@ -87,7 +116,7 @@ cd "$D/versions/$cur" || exit 1
 exec /usr/bin/python3 -m pnlast serve --bridge "${PORT_PLC},${PORT_DEVICES}" --adapter "${PORT_LOAD}" \
     --test-ports "${PORT_LOAD},${PORT_TEST_RECV}" --token "${TOKEN}" --port "${PORT}" \
     --log-dir /var/lib/chaosbox/logs --state-dir /var/lib/chaosbox/state \
-    --conf /etc/chaosbox.conf --install-dir "$D"
+    --conf /etc/chaosbox.conf --install-dir "$D" --service-addr "${SERVICE_ADDR:-}"
 STARTEOF
 chmod 755 "$ROOT/start.sh"
 cat > "$UNIT" <<UNITEOF
@@ -129,5 +158,7 @@ echo
 echo "READY. Open one of these addresses on the laptop or the phone (same WiFi):"
 echo "    http://$(hostname).local:$PORT/?token=$TOKEN"
 for a in $(hostname -I); do echo "    http://$a:$PORT/?token=$TOKEN"; done
+echo "Or without WiFi: plug a USB network adapter into the box and a cable from it to the laptop, then open"
+echo "    http://$SERVICE_ADDR:$PORT/"
 echo "Then go to the tab Hälsa. Ports: $PORT_PLC towards the PLC, $PORT_DEVICES towards the devices,"
 echo "$PORT_LOAD net load and bench loop sender, $PORT_TEST_RECV bench loop receiver."

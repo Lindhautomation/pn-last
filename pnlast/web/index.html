@@ -227,6 +227,7 @@
     <h2>Ports</h2>
     <div class="muted">To find out which socket is which: plug a cable into one socket (or pull it out) and watch the column Link. The row that changes is that socket.</div>
     <table id="portTable"></table>
+    <div id="svcNow" class="msg"></div>
     <div class="row"><button id="portSave" class="go">Save and restart the program</button></div>
     <div id="portMsg" class="msg"></div>
   </section>
@@ -583,8 +584,8 @@ async function loadSystem() {
     portKey = key;
     $("portTable").innerHTML = `<tr><th>Socket</th><th>Address (MAC)</th><th>Link</th><th>Used for</th></tr>` + P.ports.map(p =>
       `<tr data-port="${esc(p.name)}"><td><b>${esc(p.name)}</b></td><td class="muted">${esc(p.mac)}</td><td class="plink"></td>
-       <td><select data-port="${esc(p.name)}" ${P.available ? "" : "disabled"}><option value="">not used</option>${P.roles.map(r =>
-         `<option value="${r.key}" ${r.port === p.name ? "selected" : ""}>${esc(r.title)}</option>`).join("")}</select></td></tr>`).join("");
+       <td>${p.usb ? "<b>Service port</b> <span class=\"muted\">(USB network adapter, for the laptop)</span>" : `<select data-port="${esc(p.name)}" ${P.available ? "" : "disabled"}><option value="">not used</option>${P.roles.map(r =>
+         `<option value="${r.key}" ${r.port === p.name ? "selected" : ""}>${esc(r.title)}</option>`).join("")}</select>`}</td></tr>`).join("");
     $("portSave").disabled = !P.available;
     if (!P.available) $("portMsg").textContent = "The port roles cannot be changed here: this program was not installed as the service.";
   }
@@ -593,6 +594,10 @@ async function loadSystem() {
     if (td) td.innerHTML = yn(p.link) + (p.speed_mbit ? ` ${p.speed_mbit} Mbit/s` : "") +
       (p.changed_s != null && p.changed_s < 30 ? ` <b class="justnow">${p.link ? "cable plugged in" : "cable pulled out"} ${Math.round(p.changed_s)} s ago</b>` : "");
   }
+  const sv = j.service;
+  $("svcNow").innerHTML = !sv.configured ? `<span class="muted">Service port: not set up on this box.</span>`
+    : !sv.adapters.length ? `<span class="err">Service port: no USB network adapter is plugged into the box. With one, a laptop on a cable always reaches this page at ${esc(sv.url)}</span>`
+    : `Service port: <b>${esc(sv.url)}</b> on ${esc(sv.adapters.map(a => a.name).join(", "))}${sv.adapters.some(a => a.link) ? ", cable connected" : ", no cable now"}. <span class="muted">A laptop on a cable there gets its address from the box and opens this page without the access code.</span>`;
   // clock
   const c = j.clock, L = c.last;
   if (document.activeElement !== $("clockServer") && !$("clockServer").dataset.dirty) $("clockServer").value = c.server;
