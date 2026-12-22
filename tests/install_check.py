@@ -1,0 +1,235 @@
+"""The installation, proven on a real Ubuntu 22.04 with systemd (the same system as the box).
+
+Run as root on a machine that may be changed (the CI runner): it makes four virtual ports named
+like the ones of the box, cabled as the bench loop, runs install.sh and then does over the web
+page's own API what the operator does on the first day:
+    first-day tests, restart, change of the port roles, a new version by zip, a broken version
+    that the box takes back by itself, going back by hand, diagnostics, stop without leftovers.
+It proves install.sh, the service and start.sh. It cannot prove the Intel ports, real PROFINET
+traffic or the USB service port. Not part of the unit tests: `sudo python3 tests/install_check.py`.
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import zipfile
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, HERE)
+from pnlast import VERSION  # noqa: E402
+
+fails = 0
+
+
+def ok(cond, text):
+    global fails
+    print(("OK   " if cond else "FAIL ") + text, flush=True)
+    if not cond:
+        fails += 1
+    return cond
+
+
+def sh(cmd: str, check: bool = True) -> str:
+    r = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+    if check and r.returncode:
+        print(r.stdout + r.stderr)
+        raise SystemExit(f"command failed: {cmd}")
+    return r.stdout
+
+
+def conf() -> dict:
+    out = {}
+    for line in open("/etc/chaosbox.conf", encoding="utf-8"):
+        if "=" in line and not line.startswith("#"):
+            k, v = line.strip().split("=", 1)
+            out[k] = v
+    return out
+
+
+class Page:
+    def __init__(self):
+        c = conf()
+        self.base, self.token = f"http://127.0.0.1:{c['PORT']}", c["TOKEN"]
+
+    def call(self, path, body=None, raw=None, timeout=15):
+        data = raw if raw is not None else json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.base + path, data=data, method="POST" if data is not None else "GET",
+                                     headers={"X-PNLast-Token": self.token, "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                b = r.read()
+                return json.loads(b) if r.headers.get("Content-Type", "").startswith("application/json") else b
+        except urllib.error.HTTPError as e:
+            return json.loads(e.read())
+
+    def up(self, timeout=60.0, version=None, since_pid=None):
+        """Wait until the page answers (with this version, from another process than `since_pid`)."""
+        t = time.time()
+        while time.time() - t < timeout:
+            try:
+                st = self.call("/api/status", timeout=3)
+                pid = sh("systemctl show -p MainPID --value chaosbox", check=False).strip()
+                if (version is None or st.get("version") == version) and (since_pid is None or pid != since_pid):
+                    return st
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.5)
+        return None
+
+
+def pid() -> str:
+    return sh("systemctl show -p MainPID --value chaosbox").strip()
+
+
+def version_zip(version: str, broken: bool = False) -> bytes:
+    """The program as it is in this folder, as a version zip with another version number."""
+    buf = io.BytesIO()
+    files = sh(f"git -C {HERE} ls-files pnlast scenarios pyproject.toml README.md").split()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in files:
+            data = open(os.path.join(HERE, f), "rb").read()
+            if f == "pnlast/__init__.py":
+                data = data.replace(f'VERSION = "{VERSION}"'.encode(), f'VERSION = "{version}"'.encode())
+            if f == "pnlast/__main__.py" and broken:
+                data = b'raise SystemExit("this version is broken on purpose")\n'
+            z.writestr(f"chaos-box-{version}/{f}", data)
+    return buf.getvalue()
+
+
+def main() -> int:
+    if os.geteuid() != 0:
+        raise SystemExit("run as root")
+    # four ports named as on the box, cabled as the bench loop: port 3 -> port 1, port 2 -> port 4
+    for a, b in (("enp3s0", "enp1s0"), ("enp2s0", "enp4s0")):
+        sh(f"ip link add {a} type veth peer name {b}")
+    for p in ("enp1s0", "enp2s0", "enp3s0", "enp4s0"):
+        sh(f"ip link set {p} up")
+
+    r = subprocess.run(["sh", os.path.join(HERE, "install.sh")], capture_output=True, text=True)
+    print(r.stdout[-3000:], r.stderr[-3000:])
+    if not ok(r.returncode == 0, "install.sh ran to its end"):
+        print(sh("journalctl -u chaosbox -n 60 --no-pager", check=False))
+        return 1
+    ok("READY" in r.stdout and "192.168.77.1" in r.stdout, "it prints the addresses of the page, the service port too")
+    ok(sh("systemctl is-active chaosbox", check=False).strip() == "active", "the service runs")
+    ok(sh("systemctl is-enabled chaosbox", check=False).strip() == "enabled", "the service starts with the computer")
+    ok(os.path.isfile("/etc/systemd/network/10-chaosbox-service.network"), "the service port file is written")
+    ok(oct(os.stat("/etc/chaosbox.conf").st_mode & 0o777) == "0o600", "the settings file is readable by root only")
+    c = conf()
+    ok([c[k] for k in ("PORT_PLC", "PORT_DEVICES", "PORT_LOAD", "PORT_TEST_RECV")] == ["enp1s0", "enp2s0", "enp3s0", "enp4s0"],
+       "the four ports got their roles in order, the runner's own port was left alone")
+
+    page = Page()
+    st = page.up()
+    if not ok(bool(st) and st["version"] == VERSION, f"the page answers with version {VERSION}"):
+        print(sh("journalctl -u chaosbox -n 60 --no-pager", check=False))
+        return 1
+    box = page.call("/api/box")
+    ok(box["bridge"]["up"] and box["bridge"]["lldp_passes"] and not box["bridge"]["has_address"],
+       "bridge up, LLDP passes, no address on it")
+    ok(box["disturb"]["netem_ok"], "disturbance function of Linux present: " + str(box["disturb"].get("netem_problem", "")))
+    ok(box["disturb"]["gap_ok"], "frame gap filter loads: " + str(box["disturb"].get("gap_problem", "")))
+    system = page.call("/api/system")
+    ok(system["managed"] and system["update"]["available"] and system["update"]["current"] == f"{VERSION}-installed",
+       "the page knows it is the installed service and which version runs")
+    ok([p["name"] for p in system["ports"]["ports"] if p["role"]] == ["enp1s0", "enp2s0", "enp3s0", "enp4s0"],
+       "Ports shows the four sockets")
+
+    # first-day tests on the bench loop, through the page
+    for test in ("bridge", "transparent", "lldp", "netem", "drop", "break", "jitter", "gapfilter", "gap"):
+        r = page.call("/api/firsttest", {"test": test, "bench_confirmed": True})
+        if not r.get("ok", True) and r.get("error"):
+            ok(False, f"first-day test {test} did not start: {r['error']}")
+            continue
+        t, res = time.time(), None
+        while time.time() - t < 90:
+            v = page.call("/api/box")["first_tests"]
+            res = next(x for x in v["tests"] if x["id"] == test)
+            if not v["running"] and res.get("utc"):
+                break
+            time.sleep(0.5)
+        ok(bool(res and res.get("ok")), f"first-day test {test}: {json.dumps(res.get('detail') if res else None)[:300]}")
+
+    # restart from the page
+    p0 = pid()
+    ok(page.call("/api/system/power", {"action": "restart"}).get("ok"), "restart asked from the page")
+    ok(bool(page.up(since_pid=p0)), "the program came back after the restart")
+
+    # the port roles from the page
+    p0 = pid()
+    r = page.call("/api/system/ports", {"PORT_PLC": "enp2s0", "PORT_DEVICES": "enp1s0", "PORT_LOAD": "enp3s0", "PORT_TEST_RECV": "enp4s0"})
+    ok(r.get("changed"), "port roles changed from the page: " + json.dumps(r))
+    ok(bool(page.up(since_pid=p0)), "the program came back with the new roles")
+    ok(page.call("/api/box")["ports"]["a"]["name"] == "enp2s0", "port A is now the other socket")
+    p0 = pid()
+    page.call("/api/system/ports", {"PORT_PLC": "enp1s0", "PORT_DEVICES": "enp2s0", "PORT_LOAD": "enp3s0", "PORT_TEST_RECV": "enp4s0"})
+    page.up(since_pid=p0)
+    ok(page.call("/api/box")["ports"]["a"]["name"] == "enp1s0", "and back again")
+
+    # a new version by zip
+    info = page.call("/api/update/upload", raw=version_zip("9.9.9"))
+    ok(info.get("ok") and info["staged"]["version"] == "9.9.9", "new version uploaded and checked: " + json.dumps(info)[:200])
+    r = page.call("/api/update/install", {})
+    ok(r.get("ok"), "install asked: " + json.dumps(r))
+    ok(bool(page.up(version="9.9.9")), "version 9.9.9 runs")
+    time.sleep(30)        # after 20 s up, the new version counts as started
+    u = page.call("/api/system")["update"]
+    ok(not u["pending"] and u["previous"] == f"{VERSION}-installed", "it counts as started, the one before is kept: " + json.dumps(u))
+
+    # a broken version: the box takes it back by itself
+    info = page.call("/api/update/upload", raw=version_zip("9.9.10", broken=True))
+    ok(info.get("ok"), "broken version uploaded (its files are in order, it just cannot start)")
+    page.call("/api/update/install", {})
+    time.sleep(3)
+    st = page.up(timeout=90, version="9.9.9")
+    ok(bool(st), "after two failed starts the box is back on 9.9.9 by itself")
+    u = page.call("/api/system")["update"]
+    ok(u["failed"].startswith("9.9.10-"), "and the page says which version did not start: " + json.dumps(u))
+
+    # back to the installed version by hand
+    r = page.call("/api/update/rollback", {})
+    ok(not r.get("ok"), "nothing to go back to after the automatic fallback (the one before was used up): " + json.dumps(r))
+    info = page.call("/api/update/upload", raw=version_zip("9.9.11"))
+    page.call("/api/update/install", {})
+    ok(bool(page.up(version="9.9.11")), "version 9.9.11 runs")
+    p0 = pid()
+    ok(page.call("/api/update/rollback", {}).get("ok"), "going back asked")
+    ok(bool(page.up(version="9.9.9", since_pid=p0)), "back on 9.9.9")
+
+    # clock, diagnostics
+    r = page.call("/api/system/clock", {"server": "127.0.0.1"})
+    ok(r.get("ok") and r["clock"]["state"] in ("ok", "warn", "error"), "clock check answers: " + json.dumps(r)[:200])
+    z = zipfile.ZipFile(io.BytesIO(page.call("/api/system/diagnostics")))
+    log = z.read("program-log.txt").decode("utf-8", "replace")
+    ok("pnlast" in log or "Chaos Box" in log or "python" in log, "diagnostics holds the program's own log")
+    ok(all(page.token.encode() not in z.read(n) for n in z.namelist()), "the access code is nowhere in the diagnostics")
+
+    # a disturbance left running when the program is stopped must not stay on the link
+    page.call("/api/placement", {"a": {"ip": "192.168.1.1"}, "b": {"ip": "192.168.1.5"}})
+    r = page.call("/api/disturb", {"fault": "drop", "level": 50, "time_s": 300})
+    ok(r.get("ok"), "a disturbance started: " + json.dumps(r)[:200])
+    ok("netem" in sh("tc qdisc show dev enp1s0") + sh("tc qdisc show dev enp2s0"), "it is on the ports")
+    sh("systemctl kill -s KILL chaosbox")       # the hardest way to die
+    time.sleep(1)
+    ok(bool(page.up()), "the program is started again by the system")
+    q = sh("tc qdisc show dev enp1s0") + sh("tc qdisc show dev enp2s0")
+    ok("netem" not in q and "clsact" not in q, "nothing of the disturbance is left on the ports")
+    sh("systemctl stop chaosbox")
+    ok("cbbr0" in sh("ip -br link show master cbbr0", check=False) or "enp1s0" in sh("ip -br link show master cbbr0", check=False),
+       "with the program stopped the bridge stays up, so traffic keeps passing")
+    q = sh("tc qdisc show dev enp1s0") + sh("tc qdisc show dev enp2s0")
+    ok("netem" not in q and "clsact" not in q, "and the ports are clean")
+    print("ALL OK" if not fails else f"{fails} FAILED")
+    if fails:
+        print(sh("journalctl -u chaosbox -n 120 --no-pager", check=False))
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
