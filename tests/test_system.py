@@ -191,7 +191,9 @@ class Sys(unittest.TestCase):
         for n, t in (("current", "bad"), ("previous", "good"), ("pending", "0")):
             with open(os.path.join(root, n), "w") as f:
                 f.write(t + "\n")
-        env = {**os.environ, "CHAOSBOX_ROOT": root, "PORT_PLC": "p1", "PORT_DEVICES": "p2", "PORT_LOAD": "p3",
+        netdir = os.path.join(self.tmp.name, "netdir")
+        os.makedirs(netdir)
+        env = {**os.environ, "CHAOSBOX_ROOT": root, "CHAOSBOX_NETDIR": netdir, "PORT_PLC": "p1", "PORT_DEVICES": "p2", "PORT_LOAD": "p3",
                "PORT_TEST_RECV": "p4", "TOKEN": "tok", "PORT": "8470"}
         run = lambda: subprocess.run(["/bin/sh", script], env=env, capture_output=True, text=True, timeout=20)
         self.assertEqual(run().returncode, 3)
@@ -204,6 +206,9 @@ class Sys(unittest.TestCase):
         self.assertEqual(open(os.path.join(root, "failed")).read().strip(), "bad")
         self.assertFalse(os.path.exists(os.path.join(root, "pending")))
         self.assertIn("GOOD", run().stdout)
+        # the system is told to keep its hands off the four PROFINET ports
+        with open(os.path.join(netdir, "05-chaosbox-ports.network")) as f:
+            self.assertEqual(f.read(), "[Match]\nName=p1 p2 p3 p4\n\n[Link]\nUnmanaged=yes\n")
 
 
 class OverThePage(unittest.TestCase):

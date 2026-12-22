@@ -125,6 +125,15 @@ def main() -> int:
     ok([c[k] for k in ("PORT_PLC", "PORT_DEVICES", "PORT_LOAD", "PORT_TEST_RECV")] == ["enp1s0", "enp2s0", "enp3s0", "enp4s0"],
        "the four ports got their roles in order, the runner's own port was left alone")
 
+    with open("/etc/systemd/network/05-chaosbox-ports.network") as f:
+        ok("Name=enp1s0 enp2s0 enp3s0 enp4s0" in f.read(), "the system is told to leave the four ports alone")
+    time.sleep(2)
+    lst = sh("networkctl list --no-pager", check=False)
+    print(lst)
+    ok(all(any(p in line and "unmanaged" in line for line in lst.splitlines()) for p in ("enp1s0", "enp2s0", "enp3s0", "enp4s0")),
+       "and it does: the four ports are unmanaged, so nothing but the program speaks on them")
+    ok(not os.path.exists("/etc/netplan/60-chaosbox-wifi.yaml"), "no WiFi was asked for, none was set up")
+
     page = Page()
     st = page.up()
     if not ok(bool(st) and st["version"] == VERSION, f"the page answers with version {VERSION}"):
