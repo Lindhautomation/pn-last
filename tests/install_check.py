@@ -220,7 +220,8 @@ def main() -> int:
     ok(all(page.token.encode() not in z.read(n) for n in z.namelist()), "the access code is nowhere in the diagnostics")
 
     # a disturbance left running when the program is stopped must not stay on the link
-    page.call("/api/placement", {"a": {"ip": "192.168.1.1"}, "b": {"ip": "192.168.1.5"}})
+    r = page.call("/api/placement", {"source": "manual", "a": {"ip": "192.168.1.1"}, "b": {"ip": "192.168.1.5"}})
+    ok(r.get("ok"), "placement typed by hand: " + json.dumps(r)[:200])
     r = page.call("/api/disturb", {"fault": "drop", "level": 50, "time_s": 300})
     ok(r.get("ok"), "a disturbance started: " + json.dumps(r)[:200])
     ok("netem" in sh("tc qdisc show dev enp1s0") + sh("tc qdisc show dev enp2s0"), "it is on the ports")

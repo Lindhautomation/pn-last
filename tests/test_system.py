@@ -318,6 +318,14 @@ class OverThePage(unittest.TestCase):
         self.assertIn("TOKEN=(removed)", z.read("settings-file.txt").decode())
         self.assertNotIn("TOKEN=simulated", z.read("settings-file.txt").decode())
         self.assertIn(VERSION, z.read("read-me.txt").decode())
+        # the access code is blanked wherever it stands, also the one the server itself was started with
+        with open(os.path.join(self.system.state_dir, "note.json"), "w") as f:
+            f.write('{"seen": "http://box:8470/?token=simulated and --token %s"}' % "secret-code-1")
+        name, data = self.system.diagnostics({"x": {"url": "?token=secret-code-1"}}, secrets=("secret-code-1",))
+        z = zipfile.ZipFile(io.BytesIO(data))
+        for n in z.namelist():
+            self.assertNotIn(b"secret-code-1", z.read(n), n)
+            self.assertNotIn(b"token=simulated", z.read(n), n)
 
 
 if __name__ == "__main__":
