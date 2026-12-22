@@ -71,7 +71,9 @@ def _write(path: str, text: str) -> None:
 class System:
     def __init__(self, state_dir: str, simulate: bool = False, conf_path: str | None = None,
                  install_dir: str | None = None, sim_ports: list[str] | None = None,
-                 sys_net: str = "/sys/class/net", service: str = "chaosbox"):
+                 sys_net: str = "/sys/class/net", service: str = "chaosbox", service_addr: str = "",
+                 web_port: int = 8470):
+        self.service_addr, self.web_port = service_addr, web_port
         self.state_dir, self.simulate = state_dir, simulate
         os.makedirs(state_dir, exist_ok=True)
         self.conf_path = conf_path or (os.path.join(state_dir, "chaosbox.conf") if simulate else None)
@@ -119,8 +121,10 @@ class System:
 
     def _wired(self) -> list[dict]:
         if self.simulate:
-            return [{"name": p, "mac": f"02:00:00:00:00:{i + 1:02x}", "link": i < 2, "speed_mbit": 100 if i < 2 else None}
-                    for i, p in enumerate(self.sim_ports)]
+            return [{"name": p, "mac": f"02:00:00:00:00:{i + 1:02x}", "link": i < 2, "speed_mbit": 100 if i < 2 else None,
+                     "usb": False} for i, p in enumerate(self.sim_ports)] + (
+                [{"name": "usb-service", "mac": "02:00:00:00:00:05", "link": True, "speed_mbit": 1000, "usb": True}]
+                if self.service_addr else [])
         out = []
         try:
             names = sorted(os.listdir(self.sys_net))
@@ -134,6 +138,8 @@ class System:
                 continue
             speed = _read(os.path.join(base, "speed"))
             out.append({"name": n, "mac": _read(os.path.join(base, "address")),
+                        # a USB network adapter is the service port and never a PROFINET port
+                        "usb": _read(os.path.join(base, "device", "modalias")).startswith("usb:"),
                         "link": _read(os.path.join(base, "carrier")) == "1",
                         "speed_mbit": int(speed) if speed.isdigit() and int(speed) > 0 else None})
         return out
@@ -154,7 +160,7 @@ class System:
     def set_ports(self, body: dict) -> dict:
         if not self.ports_view()["available"]:
             raise BoxError("the port settings cannot be changed here: this program was not installed as the service")
-        names = {p["name"] for p in self._wired()}
+        names = {p["name"] for p in self._wired() if not p["usb"]}
         want = {k: str(body.get(k) or "").strip() for k, _ in ROLES}
         for (k, title), v in zip(ROLES, want.values()):
             if v not in names:
@@ -177,6 +183,14 @@ class System:
             os.chmod(self.conf_path, 0o600)
         self.power("restart")
         return {"ok": True, "changed": True, "restarting": True}
+
+    # ------------------------------------------------------------ service port
+    def service_view(self) -> dict:
+        """The USB network adapter with the fixed address, where a laptop on a cable always reaches the page."""
+        adapters = [p for p in self._wired() if p["usb"]]
+        return {"configured": bool(self.service_addr), "address": self.service_addr,
+                "url": f"http://{self.service_addr}:{self.web_port}/" if self.service_addr else "",
+                "adapters": [{"name": p["name"], "link": p["link"]} for p in adapters]}
 
     # ------------------------------------------------------------ restart, shut down
     def power(self, action: str) -> dict:
@@ -379,4 +393,4 @@ class System:
     # ------------------------------------------------------------
     def view(self) -> dict:
         return {"managed": self.managed, "simulate": self.simulate, "ports": self.ports_view(),
-                "clock": self.clock_view(), "update": self.update_view(), "sim_actions": self.actions[-5:]}
+                "clock": self.clock_view(), "update": self.update_view(), "service": self.service_view(), "sim_actions": self.actions[-5:]}

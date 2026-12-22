@@ -22,6 +22,11 @@ diagnosis rules of Profinet-analys. Besides the net load, `pnlast serve --bridge
   alarms, DCP, LLDP and IP pass untouched)
 - from 0.3.1: the knobs carry the analyzer's limits as marks (`MARKS` in `pnlast/faults.py`, read from
   Profinet-analys 0.2.81). The analyzer is the source: when a limit changes there, change it here
+- from 0.3.5: **service port** (Mattias 22 Dec 2026). Any USB network adapter plugged into the box gets the fixed
+  address 192.168.77.1 and hands the laptop on its cable an address by itself. `http://192.168.77.1:8470/` there
+  opens the page with its access code, so no WiFi is needed and a lost address is no problem. Nothing is routed
+  between the service port and the other ports. Shown under Hälsa, Ports. Set up by `install.sh` through
+  systemd-networkd; not yet run on the real computer.
 - from 0.3.4 (Mattias 20 Dec 2026: everything the operator needs is done in the web page), under Hälsa:
   **Ports** (which socket has which role; plug a cable in and the row that changes is that socket; saved to the
   settings file of the service), **Clock** (difference against a time server typed on the page, checked once an

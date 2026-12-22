@@ -205,11 +205,12 @@ def cmd_serve(args) -> int:
     system = None
     if box:
         from .system import System
-        system = System(args.state_dir, args.simulate, args.conf, args.install_dir,
+        system = System(args.state_dir, args.simulate, args.conf, args.install_dir, service_addr=args.service_addr or "",
+                        web_port=args.port,
                         sim_ports=[ports[0], ports[1], "portC", "portD"])
     ctl = Controller(adapter, args.scenarios, args.log_dir, list(args.protect or []), args.simulate,
                      args.allow_ipv4, args.ntp, box=box, system=system)
-    srv = make_server(ctl, args.host, args.port, token)
+    srv = make_server(ctl, args.host, args.port, token, args.service_addr or None)
     host = _socket.gethostname()
     print(f"PN-Last {VERSION} web page:  http://{host}.local:{args.port}/" + (f"?token={token}" if token else ""))
     print(f"                  or:        http://<this computer's WiFi address>:{args.port}/"
@@ -282,6 +283,8 @@ def main(argv=None) -> int:
     s.add_argument("--test-ports", metavar="SEND,RECV",
                    help="two spare ports for the bench loop of the first-day tests (e.g. enp3s0,enp4s0)")
     s.add_argument("--state-dir", default="chaosbox-state", help="where the placement and test results are kept")
+    s.add_argument("--service-addr", metavar="IP", help="fixed address of the service port (USB network adapter): "
+                   "the page opens there without the access code")
     s.add_argument("--conf", help="settings file of the installed service (the page changes the port roles in it)")
     s.add_argument("--install-dir", help="folder of the installed versions (the page puts new versions there)")
     s.set_defaults(fn=cmd_serve)

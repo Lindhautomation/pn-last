@@ -25,7 +25,7 @@ const ok = (c, m) => { console.log((c ? 'OK  ' : 'FEL ') + m); if (!c) fails++; 
   const py = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   const srv = spawn(py, ['-m', 'pnlast', 'serve', '--simulate', '--host', '127.0.0.1', '--port', String(PORT),
                          '--token', TOKEN, '--log-dir', logDir, '--bridge', 'portA,portB',
-                         '--state-dir', path.join(logDir, 'state'), '--install-dir', installDir],
+                         '--state-dir', path.join(logDir, 'state'), '--install-dir', installDir, '--service-addr', '127.0.0.1'],
                     { cwd: ROOT, stdio: ['ignore', 'inherit', 'inherit'], env: { ...process.env, PYTHONUNBUFFERED: '1' } });
   require('child_process').execFileSync(py, ['-c', `
 import sys, zipfile
@@ -203,6 +203,8 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
     await page.selectOption('#portTable select[data-port="portA"]', 'PORT_PLC');
     await page.click('#portSave');
     await page.waitForFunction(() => document.querySelector('#portTable select[data-port="portA"]').value === 'PORT_PLC' && document.querySelector('#portMsg').textContent.includes('restarts now'));
+    ok((await text('#svcNow')).includes(`Service port: http://127.0.0.1:${PORT}/ on usb-service`), 'service port shown: ' + (await text('#svcNow')));
+    ok((await page.locator('#portTable tr[data-port="usb-service"] select').count()) === 0, 'the USB adapter cannot be given a PROFINET role');
     ok((await text('#clockNow')).includes('No time server'), 'clock: says that it is not checked');
     await page.fill('#clockServer', 'not a name');
     await page.click('#clockSave');
@@ -280,6 +282,10 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
       ok(!wide, `phone width: nothing outside the screen on ${t}`);
       await page.screenshot({ path: path.join(shots, `phone-${t}.png`), fullPage: true });
     }
+    // a laptop on the service port: the plain address gives the page with its access code
+    await page.goto(`http://127.0.0.1:${PORT}/`);
+    ok(page.url().endsWith(`/?token=${TOKEN}`), 'service port: the plain address opens the page with the access code');
+    await page.waitForFunction(() => document.querySelector('#state').textContent === 'IDLE');
     ok(errors.length === 0, 'no page errors ' + errors.join('; '));
   } catch (e) {
     ok(false, 'exception: ' + e.message + ' // ' + (await page.textContent('#calStep').catch(() => '')) + ' // ' + (await page.textContent('#calMsg').catch(() => '')));
