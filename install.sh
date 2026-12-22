@@ -71,8 +71,11 @@ echo "2/4 Settings ..."
 if [ ! -f "$CONF" ]; then
     # the four wired ports in the order the system numbers them (enp1s0 ... on this computer)
     # (a USB network adapter is the service port and is left out)
+    # and so is a port that is only a part of another one (seen on virtual machines)
     set -- $(for n in $(ls /sys/class/net | grep -E '^(en|eth)' | sort); do
-                 grep -q '^usb:' "/sys/class/net/$n/device/modalias" 2>/dev/null || echo "$n"; done | head -4)
+                 grep -q '^usb:' "/sys/class/net/$n/device/modalias" 2>/dev/null && continue
+                 [ -e "/sys/class/net/$n/master" ] && continue
+                 echo "$n"; done | head -4)
     if [ $# -lt 4 ]; then
         echo "Found only $# wired ports ($*). Write the port names in $CONF by hand and run the script again."
         printf 'PORT_PLC=\nPORT_DEVICES=\nPORT_LOAD=\nPORT_TEST_RECV=\nTOKEN=%s\nPORT=8470\n' \

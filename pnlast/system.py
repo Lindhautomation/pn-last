@@ -125,7 +125,8 @@ class System:
                      "usb": False} for i, p in enumerate(self.sim_ports)] + (
                 [{"name": "usb-service", "mac": "02:00:00:00:00:05", "link": True, "speed_mbit": 1000, "usb": True}]
                 if self.service_addr else [])
-        out = []
+        out, conf = [], self._conf()
+        roles = {conf.get(k) for k, _ in ROLES}
         try:
             names = sorted(os.listdir(self.sys_net))
         except OSError:
@@ -133,8 +134,10 @@ class System:
         for n in names:
             base = os.path.join(self.sys_net, n)
             # physical and wired: has a device behind it and is not a WiFi card
-            if not os.path.exists(os.path.join(base, "device")) or os.path.exists(os.path.join(base, "wireless")) \
-                    or os.path.exists(os.path.join(base, "phy80211")):
+            # (a port that already has a role is shown whatever it is, so it can always be changed)
+            if n not in roles and (not os.path.exists(os.path.join(base, "device"))
+                                   or os.path.exists(os.path.join(base, "wireless"))
+                                   or os.path.exists(os.path.join(base, "phy80211"))):
                 continue
             speed = _read(os.path.join(base, "speed"))
             out.append({"name": n, "mac": _read(os.path.join(base, "address")),
