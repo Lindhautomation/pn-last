@@ -10,6 +10,7 @@ traffic or the USB service port. Not part of the unit tests: `sudo python3 tests
 """
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import os
@@ -104,8 +105,8 @@ class Page:
                 pid = sh("systemctl show -p MainPID --value chaosbox", check=False).strip()
                 if (version is None or st.get("version") == version) and (since_pid is None or pid != since_pid):
                     return st
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError, http.client.HTTPException):
+                pass                # also an answer cut off while the program restarts
             time.sleep(0.5)
         return None
 
@@ -150,7 +151,21 @@ def main() -> int:
     rep = os.path.join(HERE, "chaosbox-report.txt")
     r = subprocess.run(["sh", os.path.join(HERE, "install.sh"), "check"], capture_output=True, text=True)
     print(r.stdout[-3000:], r.stderr[-1000:])
-    ok(r.returncode == 0 and "four wired ports found: enp1s0 enp2s0 enp3s0 enp4s0" in r.stdout, "the check finds the four ports")
+    if not ok(r.returncode == 0 and "four wired ports found: enp1s0 enp2s0 enp3s0 enp4s0" in r.stdout, "the check finds the four ports"):
+        # Never go on from here: on a test machine the installer would then take the machine's own port
+        # in place of the missing one, and the machine is cut off from the network (seen on Ubuntu 24.04).
+        why = " ; ".join(l.strip() for l in r.stdout.splitlines() if "wired ports" in l)
+        trace("ports: " + why)
+        print(sh("ip -d -br link", check=False))
+        for p in ("enp1s0", "enp2s0", "enp3s0", "enp4s0"):
+            d = f"/sys/class/net/{p}"
+            line = (f"{p}: exists={os.path.isdir(d)} master={os.path.exists(d + '/master')} "
+                    f"device={os.path.exists(d + '/device')} "
+                    + sh(f"cat {d}/device/modalias 2>&1; ls -l {d}/master 2>&1 | tail -1", check=False).replace("\n", " "))
+            print(line, flush=True)
+            trace(line)
+        print("STOPPED: the installer is not run on this machine in this state")
+        return 1
     ok("Nothing was changed" in r.stdout and not os.path.exists("/etc/chaosbox.conf")
        and not os.path.exists("/etc/systemd/system/chaosbox.service"), "the check changes nothing")
     ok(os.path.isfile(rep) and "Network ports" in open(rep).read(), "the check saves its report beside the script")
