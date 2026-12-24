@@ -28,6 +28,11 @@ diagnosis rules of Profinet-analys. Besides the net load, `pnlast serve --bridge
   uses the page as the operator does (first-day tests, restart, ports, new version, a broken version taken back,
   nothing left on the link when the program is killed). Step by step for the first day: the PDF "Linux computer
   startup and commissioning instruction" on the shared Drive.
+- from 0.3.7: `sudo sh install.sh check` looks at the computer and changes nothing (ports, WiFi card, internet,
+  Ubuntu version); both the check and the installation save `chaosbox-report.txt` beside the script (no password,
+  no access code). The WiFi question is asked again when the WiFi does not connect, the installer warns before it
+  takes the four sockets on a computer with neither WiFi nor a USB network adapter, and it can be run again
+  without internet. The installation check runs on Ubuntu 22.04 and 24.04.
 - from 0.3.5: **service port** (Mattias 22 Dec 2026). Any USB network adapter plugged into the box gets the fixed
   address 192.168.77.1 and hands the laptop on its cable an address by itself. `http://192.168.77.1:8470/` there
   opens the page with its access code, so no WiFi is needed and a lost address is no problem. Nothing is routed

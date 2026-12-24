@@ -2,7 +2,9 @@
 # Chaos Box: one-time installation on the Protectli VP2420e (Ubuntu Server 22.04).
 #
 # Run it once, from the folder of the program, on the day the computer arrives:
-#     sudo sh install.sh
+#     sudo sh install.sh check     looks at the computer and changes nothing
+#     sudo sh install.sh           installs
+# Both save a report as chaosbox-report.txt beside this script. The script can be run again at any time.
 # It installs what the program needs, sets up the web page as a service that starts with
 # the computer, and ends by printing the address of the web page. After that everything is
 # done from the web page.
@@ -12,36 +14,141 @@
 #     port 1 and 2: the inline bridge (1 towards the PLC, 2 towards the devices), no address
 #     port 3:       net load, and sender of the bench loop
 #     port 4:       receiver of the bench loop
-# NOT YET RUN ON THE REAL COMPUTER (written 19 Dec 2026, before it arrived).
+# Run on Ubuntu 22.04 and 24.04 test machines on every change (tests/install_check.py).
+# NOT YET RUN ON THE REAL COMPUTER.
 set -eu
 
-[ "$(id -u)" = 0 ] || { echo "Run it with sudo: sudo sh install.sh"; exit 1; }
 HERE=$(cd "$(dirname "$0")" && pwd)
 CONF=/etc/chaosbox.conf
 UNIT=/etc/systemd/system/chaosbox.service
+MODE=${1:-install}
+STEP="start"
 
-echo "1/4 Installing what the program needs ..."
-apt-get update -q
-apt-get install -y -q python3 python3-tomli iproute2 ethtool avahi-daemon wpasupplicant "linux-modules-extra-$(uname -r)" || {
-    echo "The installation of packages failed. Does the computer have internet? Put a cable from the home router"
-    echo "into one of its network sockets, wait a minute and run this script again."; exit 1; }
-
-# WiFi for the control link. Asked once, at the keyboard of the box. Without WiFi the box is reached through
-# the service port (a USB network adapter, see below). WIFI_NAME / WIFI_PASSWORD can also be given beforehand.
-WLAN=$(ls /sys/class/net | grep -E '^wl' | head -1 || true)
-NETPLAN_WIFI=/etc/netplan/60-chaosbox-wifi.yaml
-if [ -n "$WLAN" ] && [ ! -f "$NETPLAN_WIFI" ] && [ -z "${WIFI_NAME:-}" ] && [ -t 0 ]; then
+# ---------------------------------------------------------------- the report
+# Everything about this computer that matters for the installation, as text. It changes nothing.
+# Passwords and the access code of the web page are left out.
+wired_ports() {   # the wired ports the box can use: no USB adapter, no port that is a part of another one
+    for n in $(ls /sys/class/net | grep -E '^(en|eth)' | sort); do
+        grep -q '^usb:' "/sys/class/net/$n/device/modalias" 2>/dev/null && continue
+        [ -e "/sys/class/net/$n/master" ] && continue
+        echo "$n"
+    done
+}
+usb_ports() {
+    for n in $(ls /sys/class/net | grep -E '^(en|eth)' | sort); do
+        grep -q '^usb:' "/sys/class/net/$n/device/modalias" 2>/dev/null && echo "$n"
+    done
+    true
+}
+has_addr() { ip -4 -o addr show dev "$1" 2>/dev/null | grep -q inet; }
+have_all() {      # is everything the program needs already on this computer?
+    command -v python3 >/dev/null && command -v tc >/dev/null && command -v ethtool >/dev/null \
+        && python3 -c 'import sys; sys.version_info >= (3, 11) or __import__("tomli")' 2>/dev/null \
+        && modinfo sch_netem >/dev/null 2>&1
+}
+report() {
+    echo "Chaos Box installation report, $(date -u '+%Y-%m-%d %H:%M:%S') UTC"
+    echo "Program version: $(sed -n 's/^VERSION *= *"\(.*\)"/\1/p' "$HERE/pnlast/__init__.py" 2>/dev/null)"
+    echo "Asked for: $MODE. Step reached: $STEP. Result code: ${1:-0}"
     echo
-    echo "WiFi: the laptop reaches the web page of the box over your WiFi."
-    printf "Name of the WiFi network (just press Enter to skip WiFi): "
-    read -r WIFI_NAME
-    if [ -n "$WIFI_NAME" ]; then
-        printf "Password of the WiFi network (not shown while you type): "
-        stty -echo; read -r WIFI_PASSWORD; stty echo; echo
+    echo "--- System"
+    sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null
+    echo "Kernel $(uname -r), $(uname -m)"
+    df -h / 2>/dev/null | tail -1
+    echo
+    echo "--- Network ports (name, driver, cable, kind)"
+    for n in $(ls /sys/class/net | sort); do
+        [ "$n" = lo ] && continue
+        drv=$(basename "$(readlink "/sys/class/net/$n/device/driver" 2>/dev/null)" 2>/dev/null || true)
+        kind=wired
+        case "$n" in wl*) kind=WiFi;; esac
+        grep -q '^usb:' "/sys/class/net/$n/device/modalias" 2>/dev/null && kind="USB adapter (service port)"
+        [ -e "/sys/class/net/$n/device" ] || kind=virtual
+        echo "$n  driver=${drv:-none}  cable=$(cat "/sys/class/net/$n/carrier" 2>/dev/null || echo "?")  $kind"
+    done
+    echo
+    echo "--- Addresses"
+    ip -br addr 2>/dev/null || true
+    echo
+    echo "--- Network settings of the system"
+    for f in /etc/netplan/*.yaml; do
+        [ -f "$f" ] || continue
+        echo "$f:"
+        sed 's/password:.*/password: (removed)/; s/^/    /' "$f" 2>/dev/null || true
+    done
+    command -v networkctl >/dev/null && networkctl list --no-pager 2>/dev/null || true
+    echo
+    echo "--- What the program needs"
+    echo "python3: $(python3 --version 2>&1 || true)"
+    for c in tc ethtool wpa_supplicant netplan; do
+        if command -v "$c" >/dev/null; then echo "$c: there"; else echo "$c: MISSING"; fi
+    done
+    if modinfo sch_netem >/dev/null 2>&1; then echo "disturbance module (sch_netem): there"; else echo "disturbance module (sch_netem): MISSING (installed by the installation)"; fi
+    if ping -c 1 -W 3 archive.ubuntu.com >/dev/null 2>&1; then echo "internet: works"; else echo "internet: NO ANSWER"; fi
+    echo
+    echo "--- The Chaos Box service"
+    if [ -f "$CONF" ]; then grep -v '^TOKEN=' "$CONF" || true; else echo "not installed yet (no $CONF)"; fi
+    if [ -f "$UNIT" ]; then
+        echo "service: $(systemctl is-active chaosbox 2>/dev/null || true)"
+        journalctl -u chaosbox -n 40 --no-pager 2>/dev/null | sed 's/token=[^ ]*/token=(removed)/g; s/--token [^ ]*/--token (removed)/g' || true
+    fi
+}
+verdict() {       # the short answer to "can I install?"
+    n=$(wired_ports | wc -l)
+    w=$(ls /sys/class/net | grep -E '^wl' | head -1 || true)
+    echo "=== In short"
+    if [ "$n" -ge 4 ]; then echo "OK         four wired ports found: $(wired_ports | head -4 | tr '\n' ' ')"
+    else echo "ATTENTION  only $n wired ports found, the box needs four"; fi
+    if [ -n "$w" ]; then echo "OK         WiFi card found: $w"
+    else echo "ATTENTION  no WiFi card found: the page is then reached only through a USB network adapter"; fi
+    if [ -n "$(usb_ports)" ]; then echo "OK         USB network adapter found: $(usb_ports | tr '\n' ' ')"
+    else echo "NOTE       no USB network adapter plugged in (needed only without WiFi)"; fi
+    if ping -c 1 -W 3 archive.ubuntu.com >/dev/null 2>&1; then echo "OK         internet works"
+    elif have_all; then echo "OK         no internet, but everything the program needs is already installed"
+    else echo "ATTENTION  no internet: put a cable from the router into a network socket and wait a minute"; fi
+    case "$(sed -n 's/^VERSION_ID=//p' /etc/os-release 2>/dev/null | tr -d '"')" in
+        22.04|24.04) echo "OK         $(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | tr -d '"') (the installation is tested on it)";;
+        *) echo "ATTENTION  $(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | tr -d '"'): the installation is tested on Ubuntu 22.04 and 24.04 only";;
+    esac
+}
+save_report() {   # beside this script (the USB stick), or in /tmp when that cannot be written
+    code=$1
+    out="$HERE/chaosbox-report.txt"
+    { verdict; echo; report "$code"; } > "$out" 2>&1 || { out=/tmp/chaosbox-report.txt; { verdict; echo; report "$code"; } > "$out" 2>&1 || true; }
+    echo
+    echo "A report about this computer is saved as $out"
+    echo "(no password and no access code in it). Send that file if something did not work."
+}
+
+if [ "$MODE" = check ]; then
+    verdict
+    save_report 0
+    echo "Nothing was changed on the computer."
+    exit 0
+fi
+[ "$MODE" = install ] || { echo "Use: sudo sh install.sh        (install)"; echo "     sudo sh install.sh check  (only look, change nothing)"; exit 1; }
+[ "$(id -u)" = 0 ] || { echo "Run it with sudo: sudo sh install.sh"; exit 1; }
+trap 'c=$?; stty echo 2>/dev/null || true; save_report "$c"; [ "$c" = 0 ] || echo "THE INSTALLATION STOPPED at step: $STEP. Nothing is broken: fix what the text above says and run it again."' EXIT
+
+STEP="1 packages"
+echo "1/4 Installing what the program needs ..."
+if ! { apt-get update -q && apt-get install -y -q python3 python3-tomli iproute2 ethtool avahi-daemon wpasupplicant "linux-modules-extra-$(uname -r)"; }; then
+    if have_all; then
+        echo "No new packages could be fetched (no internet?), but everything the program needs is already here. Going on."
+    else
+        echo "The installation of packages failed. Does the computer have internet? Put a cable from the home router"
+        echo "into one of its network sockets, wait a minute and run this script again."; exit 1
     fi
 fi
-if [ -n "$WLAN" ] && [ -n "${WIFI_NAME:-}" ]; then
-    esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+
+# WiFi for the control link. Asked at the keyboard of the box, and asked again as long as the WiFi has no
+# address (wrong name or password), also when the script is run a second time. Without WiFi the box is reached
+# through the service port (a USB network adapter, see below). WIFI_NAME / WIFI_PASSWORD can also be given beforehand.
+STEP="1 WiFi"
+WLAN=$(ls /sys/class/net | grep -E '^wl' | head -1 || true)
+NETPLAN_WIFI=/etc/netplan/60-chaosbox-wifi.yaml
+esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+wifi_write() {
     cat > "$NETPLAN_WIFI" <<WIFIEOF
 network:
   version: 2
@@ -53,29 +160,59 @@ network:
           password: "$(esc "${WIFI_PASSWORD:-}")"
 WIFIEOF
     chmod 600 "$NETPLAN_WIFI"
-    if netplan generate 2>/dev/null; then
-        netplan apply 2>/dev/null || true
-        i=0   # give the WiFi up to 30 s to connect, so its address can be printed at the end
-        while [ "$i" -lt 30 ] && ! ip -4 -o addr show dev "$WLAN" 2>/dev/null | grep -q inet; do i=$((i + 1)); sleep 1; done
-        if ip -4 -o addr show dev "$WLAN" 2>/dev/null | grep -q inet; then echo "WiFi $WIFI_NAME is connected on $WLAN."
-        else echo "WiFi $WIFI_NAME is set up on $WLAN but has not connected yet. Check the name and the password if it stays so."; fi
-    else
+    if ! netplan generate 2>/dev/null; then
         rm -f "$NETPLAN_WIFI"
-        echo "The WiFi settings were not accepted by the system, so WiFi is NOT set up. The installation goes on."
+        echo "The WiFi settings were not accepted by the system, so WiFi is NOT set up."
+        return 1
     fi
-elif [ -z "$WLAN" ]; then
+    netplan apply 2>/dev/null || true
+    i=0   # give the WiFi up to 30 s to connect, so its address can be printed at the end
+    while [ "$i" -lt 30 ] && ! has_addr "$WLAN"; do i=$((i + 1)); sleep 1; done
+    if has_addr "$WLAN"; then echo "WiFi $WIFI_NAME is connected on $WLAN."; return 0; fi
+    echo "WiFi $WIFI_NAME is set up on $WLAN but has NOT connected. Most often the name or the password is wrong"
+    echo "(both must be typed exactly, with capital and small letters)."
+    return 1
+}
+if [ -z "$WLAN" ]; then
     echo "No WiFi card was found in this computer. The box is reached through the service port."
+elif [ -n "${WIFI_NAME:-}" ]; then
+    wifi_write || true
+elif has_addr "$WLAN"; then
+    echo "WiFi is already connected on $WLAN."
+elif [ -t 0 ]; then
+    tries=0
+    while [ "$tries" -lt 3 ]; do
+        tries=$((tries + 1))
+        echo
+        echo "WiFi: the laptop reaches the web page of the box over your WiFi."
+        printf "Name of the WiFi network (just press Enter to go on without WiFi): "
+        read -r WIFI_NAME
+        [ -n "$WIFI_NAME" ] || break
+        printf "Password of the WiFi network (not shown while you type): "
+        stty -echo; read -r WIFI_PASSWORD; stty echo; echo
+        if wifi_write; then break; fi
+        echo "Try again (attempt $tries of 3)."
+    done
+fi
+# Without WiFi and without a USB network adapter nothing reaches the web page once the four sockets are taken.
+if [ -t 0 ] && [ -z "$(usb_ports)" ] && { [ -z "$WLAN" ] || ! has_addr "$WLAN"; }; then
+    echo
+    echo "ATTENTION: this computer has no working WiFi and no USB network adapter is plugged in."
+    echo "After the installation the four network sockets belong to the Chaos Box, so the laptop would have"
+    echo "NO way to open the web page until one of the two is there. (This script can be run again later, also"
+    echo "without internet, to set up the WiFi.)"
+    printf "Type yes to install anyway, or just press Enter to stop here: "
+    read -r GOON
+    [ "$GOON" = yes ] || { echo "Stopped. Nothing of the network sockets was changed."; exit 1; }
 fi
 
+STEP="2 settings"
 echo "2/4 Settings ..."
 if [ ! -f "$CONF" ]; then
     # the four wired ports in the order the system numbers them (enp1s0 ... on this computer)
     # (a USB network adapter is the service port and is left out)
     # and so is a port that is only a part of another one (seen on virtual machines)
-    set -- $(for n in $(ls /sys/class/net | grep -E '^(en|eth)' | sort); do
-                 grep -q '^usb:' "/sys/class/net/$n/device/modalias" 2>/dev/null && continue
-                 [ -e "/sys/class/net/$n/master" ] && continue
-                 echo "$n"; done | head -4)
+    set -- $(wired_ports | head -4)
     if [ $# -lt 4 ]; then
         echo "Found only $# wired ports ($*). Write the port names in $CONF by hand and run the script again."
         printf 'PORT_PLC=\nPORT_DEVICES=\nPORT_LOAD=\nPORT_TEST_RECV=\nTOKEN=%s\nPORT=8470\n' \
@@ -127,6 +264,7 @@ for p in "$PORT_PLC" "$PORT_DEVICES" "$PORT_LOAD" "$PORT_TEST_RECV"; do
     [ -d "/sys/class/net/$p" ] || { echo "Port '$p' in $CONF does not exist."; exit 1; }
 done
 
+STEP="3 program and service"
 echo "3/4 The program and the service ..."
 # The program is copied to $ROOT/versions/<name>, and the text file "current" names the one that runs.
 # A new version put in from the web page lands beside it; the one before is kept (see pnlast/system.py).
@@ -202,6 +340,7 @@ systemctl daemon-reload
 systemctl enable chaosbox >/dev/null 2>&1
 systemctl restart chaosbox
 
+STEP="4 web page"
 echo "4/4 Checking that the web page answers ..."
 i=0
 until python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:$PORT/', timeout=2)" 2>/dev/null; do
@@ -214,6 +353,7 @@ until python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.
     sleep 1
 done
 
+STEP="ready"
 echo
 echo "READY. The four network sockets now belong to the Chaos Box: a cable from the router in one of them"
 echo "no longer gives internet. Open the web page from the laptop in one of these ways:"
