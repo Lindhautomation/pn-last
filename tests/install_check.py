@@ -38,10 +38,18 @@ def trace(text):
                        "description": (time.strftime("%H:%M:%S ") + text)[:139]}).encode()
     req = urllib.request.Request(url, data=body, method="POST", headers={
         "Authorization": "Bearer " + tok, "Accept": "application/vnd.github+json", "Content-Type": "application/json"})
-    try:
-        urllib.request.urlopen(req, timeout=5).read()
-    except Exception as e:      # never let the trace itself fail the check
-        print("trace failed:", e, flush=True)
+    def send():
+        try:
+            urllib.request.urlopen(req, timeout=5).read()
+        except Exception as e:      # never let the trace itself fail the check
+            print("trace failed:", e, flush=True)
+
+    mode = os.environ.get("TRACE_MODE", "sync")
+    if mode == "async":             # does not slow the check down
+        import threading
+        threading.Thread(target=send, daemon=True).start()
+    elif mode == "sync":
+        send()
 
 
 def ok(cond, text):
@@ -209,6 +217,7 @@ def main() -> int:
     # the frame gap test ten more times: every gap that lies wholly inside the run is exactly 3 frames,
     # and nothing is lost that the filter did not delete
     for n in range(int(os.environ.get("CHAOSBOX_GAP_ROUNDS", "10"))):
+        time.sleep(float(os.environ.get("ROUND_PAUSE", "0")))
         kernel_says(f"before frame gap round {n + 2}")
         trace(f"round {n + 2}: asking for the gap test")
         page.call("/api/firsttest", {"test": "gap", "bench_confirmed": True})

@@ -41,7 +41,10 @@ jobs:
           - {os: ubuntu-24.04, rounds: "10"}
         include:
           - {os: ubuntu-24.04, rounds: "0"}
-          - {os: ubuntu-24.04, rounds: "2"}
+          - {os: ubuntu-24.04, rounds: "3", trace: sync, pause: "0"}
+          - {os: ubuntu-24.04, rounds: "3", trace: async, pause: "0"}
+          - {os: ubuntu-24.04, rounds: "3", trace: "off", pause: "1"}
+          - {os: ubuntu-24.04, rounds: "3", trace: "off", pause: "0"}
     runs-on: ${{ matrix.os }}   # install.sh for real: service, restart, ports, new version, fallback (tests/install_check.py)
     steps:
       - uses: actions/checkout@v4
@@ -49,7 +52,9 @@ jobs:
         env:
           PROGRESS_TOKEN: ${{ github.token }}
           PROGRESS_URL: ${{ github.api_url }}/repos/${{ github.repository }}/statuses/${{ github.event.pull_request.head.sha || github.sha }}
-          PROGRESS_NAME: install-progress-${{ matrix.os }}-${{ matrix.rounds }}
+          PROGRESS_NAME: progress-${{ matrix.os }}-${{ matrix.rounds }}-${{ matrix.trace }}-${{ matrix.pause }}
+          TRACE_MODE: ${{ matrix.trace || 'sync' }}
+          ROUND_PAUSE: ${{ matrix.pause || '0' }}
         run: sudo -E CHAOSBOX_GAP_ROUNDS=${{ matrix.rounds }} timeout -s KILL 540 python3 -u tests/install_check.py
         timeout-minutes: 12
   windows:
