@@ -151,30 +151,25 @@ def main() -> int:
     rep = os.path.join(HERE, "chaosbox-report.txt")
     r = subprocess.run(["sh", os.path.join(HERE, "install.sh"), "check"], capture_output=True, text=True)
     print(r.stdout[-3000:], r.stderr[-1000:])
-    if not ok(r.returncode == 0 and "four wired ports found: enp1s0 enp2s0 enp3s0 enp4s0" in r.stdout, "the check finds the four ports"):
-        # Never go on from here: on a test machine the installer would then take the machine's own port
-        # in place of the missing one, and the machine is cut off from the network (seen on Ubuntu 24.04).
-        why = " ; ".join(l.strip() for l in r.stdout.splitlines() if "wired ports" in l)
-        trace("ports: " + why)
-        print(sh("ip -d -br link", check=False))
-        for p in ("enp1s0", "enp2s0", "enp3s0", "enp4s0"):
-            d = f"/sys/class/net/{p}"
-            line = (f"{p}: exists={os.path.isdir(d)} master={os.path.exists(d + '/master')} "
-                    f"device={os.path.exists(d + '/device')} "
-                    + sh(f"cat {d}/device/modalias 2>&1; ls -l {d}/master 2>&1 | tail -1", check=False).replace("\n", " "))
-            print(line, flush=True)
-            trace(line)
-        print("STOPPED: the installer is not run on this machine in this state")
-        return 1
+    env = dict(os.environ)
+    if "four wired ports found: enp1s0 enp2s0 enp3s0 enp4s0" in r.stdout and r.returncode == 0:
+        ok(True, "the check finds the four ports")
+    else:
+        # Some test machines have one more network port of their own. The installer would take it as a box
+        # port and cut the machine off (seen on Ubuntu 24.04, 24 Dec 2026). There the four ports are named.
+        ok("ATTENTION" in r.stdout and "wired ports found" in r.stdout, "the check warns when there are more than four ports")
+        env["CHAOSBOX_PORTS"] = "enp1s0 enp2s0 enp3s0 enp4s0"
+        r = subprocess.run(["sh", os.path.join(HERE, "install.sh"), "check"], capture_output=True, text=True, env=env)
+        ok("four wired ports found: enp1s0 enp2s0 enp3s0 enp4s0" in r.stdout, "with the four ports named, the check takes those")
     ok("Nothing was changed" in r.stdout and not os.path.exists("/etc/chaosbox.conf")
        and not os.path.exists("/etc/systemd/system/chaosbox.service"), "the check changes nothing")
     ok(os.path.isfile(rep) and "Network ports" in open(rep).read(), "the check saves its report beside the script")
     r = subprocess.run(["sh", os.path.join(HERE, "install.sh"), "something"], capture_output=True, text=True)
     ok(r.returncode != 0 and not os.path.exists("/etc/chaosbox.conf"), "an unknown word installs nothing")
 
-    r = subprocess.run(["sh", os.path.join(HERE, "install.sh")], capture_output=True, text=True)
+    r = subprocess.run(["sh", os.path.join(HERE, "install.sh")], capture_output=True, text=True, env=env)
     print(r.stdout[-3000:], r.stderr[-3000:])
-    if not ok(r.returncode == 0, "install.sh ran to its end"):
+    if not ok(r.returncode == 0 and "STOPPED" not in r.stdout, "install.sh ran to its end and does not say that it stopped"):
         print(sh("journalctl -u chaosbox -n 60 --no-pager", check=False))
         return 1
     ok("READY" in r.stdout and "192.168.77.1" in r.stdout, "it prints the addresses of the page, the service port too")
@@ -187,7 +182,7 @@ def main() -> int:
     ok("Step reached: ready" in text and "service: active" in text, "the installation saves its report too")
     ok(c["TOKEN"] not in text, "the access code is not in the report")
     ok([c[k] for k in ("PORT_PLC", "PORT_DEVICES", "PORT_LOAD", "PORT_TEST_RECV")] == ["enp1s0", "enp2s0", "enp3s0", "enp4s0"],
-       "the four ports got their roles in order, the runner's own port was left alone")
+       "the four ports got their roles in order, the test machine's own port was left alone")
 
     with open("/etc/systemd/network/05-chaosbox-ports.network") as f:
         ok("Name=enp1s0 enp2s0 enp3s0 enp4s0" in f.read(), "the system is told to leave the four ports alone")
@@ -247,7 +242,7 @@ def main() -> int:
             time.sleep(0.5)
         last_utc = res.get("utc")
         d = res.get("detail") or {}
-        ok(bool(res.get("ok")) and d.get("filter_deleted", d.get("lost")) >= d.get("lost", 0),
+        ok(bool(res.get("ok")) and d.get("filter_deleted") == d.get("lost") and d.get("gap_lengths") == [3],
            f"frame gaps, round {n + 2}: gaps at {d.get('gap_at')}, lost {d.get('lost')}, filter deleted {d.get('filter_deleted')}, cut by end {d.get('cut_by_end')}")
 
     kernel_says("after the frame gap rounds")
@@ -316,7 +311,30 @@ def main() -> int:
     time.sleep(1)
     ok(bool(page.up()), "the program is started again by the system")
     q = sh("tc qdisc show dev enp1s0") + sh("tc qdisc show dev enp2s0")
-    ok("netem" not in q and "clsact" not in q, "nothing of the disturbance is left on the ports")
+    ok("netem" not in q, "nothing of the disturbance is left on the ports")
+    ok(q.count("clsact") == 2, "the frame gap filter is back on both ports (it stays there, switched off)")
+
+    def first_test(name):
+        page.call("/api/firsttest", {"test": name, "bench_confirmed": True})
+        t = time.time()
+        while time.time() - t < 60:
+            v = page.call("/api/box")["first_tests"]
+            if not v["running"]:
+                return next(x for x in v["tests"] if x["id"] == name)
+            time.sleep(0.5)
+        return {}
+
+    # the same with frame gaps: killed in the middle, the new program must not go on deleting frames
+    r = page.call("/api/disturb", {"fault": "gap", "level": 3, "every_s": 1, "time_s": 300})
+    ok(r.get("ok"), "a frame gap disturbance started: " + json.dumps(r)[:200])
+    time.sleep(1.5)
+    sh("systemctl kill -s KILL chaosbox")
+    time.sleep(1)
+    ok(bool(page.up()), "the program is started again by the system")
+    res = first_test("transparent")
+    ok(bool(res.get("ok")), "after that nothing is deleted: " + json.dumps(res.get("detail"))[:200])
+    res = first_test("gap")
+    ok(bool(res.get("ok")), "and frame gaps still work: " + json.dumps((res.get("detail") or {}).get("gap_at")))
     sh("systemctl stop chaosbox")
     ok("cbbr0" in sh("ip -br link show master cbbr0", check=False) or "enp1s0" in sh("ip -br link show master cbbr0", check=False),
        "with the program stopped the bridge stays up, so traffic keeps passing")
@@ -324,8 +342,8 @@ def main() -> int:
     ok("netem" not in q and "clsact" not in q, "and the ports are clean")
 
     # the installer can be run again at any time (to set up the WiFi later): same settings, page back
-    r = subprocess.run(["sh", os.path.join(HERE, "install.sh")], capture_output=True, text=True)
-    ok(r.returncode == 0 and "READY" in r.stdout, "install.sh can be run a second time: " + r.stdout[-300:])
+    r = subprocess.run(["sh", os.path.join(HERE, "install.sh")], capture_output=True, text=True, env=env)
+    ok(r.returncode == 0 and "READY" in r.stdout and "STOPPED" not in r.stdout, "install.sh can be run a second time: " + r.stdout[-300:])
     ok(conf()["TOKEN"] == c["TOKEN"], "the access code and the settings are kept")
     ok(bool(page.up()), "and the page answers again")
     q = sh("tc qdisc show dev enp1s0") + sh("tc qdisc show dev enp2s0")

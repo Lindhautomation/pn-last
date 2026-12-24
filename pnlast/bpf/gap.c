@@ -1,5 +1,9 @@
 // Chaos Box: exact frame gaps. Attached to the outgoing side of a bridge port (tc clsact egress).
 //
+// It stays on both bridge ports as long as the program on the box runs, switched off (n = 0). Putting
+// a filter on a port while traffic passes can cost a frame (seen on kernel 7.0), so a disturbance
+// only writes the small table below and nothing on the port changes when it starts or stops.
+//
 // For every flow of cyclic PROFINET frames (sender MAC + FrameID, per port) it deletes the next
 // N frames each time the program on the box raises the "event number". That gives what the
 // analyzer counts: N frames in a row missing, M times per hour. Everything else passes untouched:
@@ -15,7 +19,8 @@
 static void *(*bpf_map_lookup_elem)(void *map, const void *key) = (void *)1;
 static long (*bpf_map_update_elem)(void *map, const void *key, const void *value, __u64 flags) = (void *)2;
 
-struct cfg { __u32 gen; __u32 n; };            // event number, frames to delete per flow and event
+// event number, frames to delete per flow and event, and the ports (ifindex) the event is for (0 = not used)
+struct cfg { __u32 gen; __u32 n; __u32 port[2]; };
 struct flow_key { __u32 ifindex; __u8 mac[6]; __u16 frame_id; };
 struct flow { __u32 gen; __u32 left; };
 
@@ -82,6 +87,8 @@ int cb_gap(struct __sk_buff *skb)
     struct cfg *c = bpf_map_lookup_elem(&cb_gap_cfg, &zero);
     if (!c || c->n == 0)
         return TC_ACT_OK;
+    if (skb->ifindex != c->port[0] && skb->ifindex != c->port[1])
+        return TC_ACT_OK;                        // loaded on this port, but the event is for the other direction
 
     struct flow_key k = {};
     k.ifindex = skb->ifindex;

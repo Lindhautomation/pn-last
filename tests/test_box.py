@@ -463,7 +463,7 @@ class RealBridge(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.box.close()
-        cls.dist.clear_all()
+        cls.dist.clear_all(final=True)
         cls.box.bridge_down()
         for a in ("cbtA0", "cbtB0"):
             subprocess.run(["ip", "link", "del", a], capture_output=True)
@@ -529,6 +529,42 @@ class RealBridge(unittest.TestCase):
         self.assertTrue(r["ok"], r)
         self.assertEqual(r["detail"]["gap_lengths"], [3])
         r = self.run_test("transparent")
+        self.assertTrue(r["ok"], r)
+
+    def test_5b_filter_stays_and_direction(self):
+        """The filter is on both ports the whole time. A gap disturbance changes nothing on the ports,
+        works again at once, and one for the other direction deletes nothing in this one."""
+        if not self.dist.gap_ok:
+            self.skipTest("the frame gap filter cannot be loaded here: " + self.dist.gap_problem)
+
+        def filters():
+            return [subprocess.run(["tc", "filter", "show", "dev", d, "egress"], capture_output=True, text=True).stdout
+                    for d in ("cbtA1", "cbtB1")]
+        before = filters()
+        self.assertTrue(all("gap.o" in f or "bpf" in f for f in before), before)
+        for _ in range(3):           # three runs straight after each other
+            r = self.run_test("gap")
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(r["detail"]["lost"], r["detail"]["filter_deleted"], r)
+        self.assertEqual(filters(), before)       # the same filter is still there, nothing was reloaded
+        # the probe goes from the PLC side to the device side: an event towards the PLC must not touch it
+        self.dist.start({"fault": "gap", "level": 3, "every_s": 1, "time_s": 20, "direction": "to_plc"}, check_placement=False)
+        try:
+            time.sleep(0.3)
+            r = B.probe("cbtA0", "cbtB0", 1500, 0.001)
+        finally:
+            self.dist.request_stop("test")
+            self.dist.join(3)
+        self.assertEqual(r["lost"], 0, r)
+        self.dist.start({"fault": "gap", "level": 3, "every_s": 1, "time_s": 20, "direction": "to_devices"}, check_placement=False)
+        try:
+            time.sleep(0.3)
+            r = B.probe("cbtA0", "cbtB0", 1500, 0.001)
+        finally:
+            self.dist.request_stop("test")
+            self.dist.join(3)
+        self.assertEqual(r["gap_lengths"], [3], r)
+        r = self.run_test("transparent")          # switched off again: nothing is deleted
         self.assertTrue(r["ok"], r)
 
     def test_6_gaps_only_in_cyclic_profinet_frames(self):
