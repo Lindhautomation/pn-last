@@ -201,7 +201,7 @@ class Sys(unittest.TestCase):
         self.assertEqual(run().returncode, 3)
         r = run()                                                                      # third start: back to good
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("GOOD serve --bridge p1,p2 --adapter p3 --test-ports p3,p4 --token tok", r.stdout)
+        self.assertIn("GOOD serve --bridge p1,p2 --adapter p3 --test-ports p3,p4 --token=tok", r.stdout)
         self.assertIn(f"--install-dir {root}", r.stdout)
         self.assertEqual(open(os.path.join(root, "current")).read().strip(), "good")
         self.assertEqual(open(os.path.join(root, "failed")).read().strip(), "bad")

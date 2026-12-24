@@ -93,7 +93,7 @@ report() {
     if [ -f "$CONF" ]; then grep -v '^TOKEN=' "$CONF" || true; else echo "not installed yet (no $CONF)"; fi
     if [ -f "$UNIT" ]; then
         echo "service: $(systemctl is-active chaosbox 2>/dev/null || true)"
-        journalctl -u chaosbox -n 40 --no-pager 2>/dev/null | sed 's/token=[^ ]*/token=(removed)/g; s/--token [^ ]*/--token (removed)/g' || true
+        journalctl -u chaosbox -n 40 --no-pager 2>/dev/null | sed 's/token=[^ ]*/token=(removed)/g; s/--token[ =][^ ]*/--token (removed)/g' || true
     fi
 }
 verdict() {       # the short answer to "can I install?"
