@@ -111,6 +111,17 @@ def main() -> int:
     for p in ("enp1s0", "enp2s0", "enp3s0", "enp4s0"):
         sh(f"ip link set {p} up")
 
+    # the look-only check first: it answers and changes nothing
+    rep = os.path.join(HERE, "chaosbox-report.txt")
+    r = subprocess.run(["sh", os.path.join(HERE, "install.sh"), "check"], capture_output=True, text=True)
+    print(r.stdout[-3000:], r.stderr[-1000:])
+    ok(r.returncode == 0 and "four wired ports found: enp1s0 enp2s0 enp3s0 enp4s0" in r.stdout, "the check finds the four ports")
+    ok("Nothing was changed" in r.stdout and not os.path.exists("/etc/chaosbox.conf")
+       and not os.path.exists("/etc/systemd/system/chaosbox.service"), "the check changes nothing")
+    ok(os.path.isfile(rep) and "Network ports" in open(rep).read(), "the check saves its report beside the script")
+    r = subprocess.run(["sh", os.path.join(HERE, "install.sh"), "something"], capture_output=True, text=True)
+    ok(r.returncode != 0 and not os.path.exists("/etc/chaosbox.conf"), "an unknown word installs nothing")
+
     r = subprocess.run(["sh", os.path.join(HERE, "install.sh")], capture_output=True, text=True)
     print(r.stdout[-3000:], r.stderr[-3000:])
     if not ok(r.returncode == 0, "install.sh ran to its end"):
@@ -122,6 +133,9 @@ def main() -> int:
     ok(os.path.isfile("/etc/systemd/network/10-chaosbox-service.network"), "the service port file is written")
     ok(oct(os.stat("/etc/chaosbox.conf").st_mode & 0o777) == "0o600", "the settings file is readable by root only")
     c = conf()
+    text = open(rep).read()
+    ok("Step reached: ready" in text and "service: active" in text, "the installation saves its report too")
+    ok(c["TOKEN"] not in text, "the access code is not in the report")
     ok([c[k] for k in ("PORT_PLC", "PORT_DEVICES", "PORT_LOAD", "PORT_TEST_RECV")] == ["enp1s0", "enp2s0", "enp3s0", "enp4s0"],
        "the four ports got their roles in order, the runner's own port was left alone")
 
@@ -235,6 +249,14 @@ def main() -> int:
        "with the program stopped the bridge stays up, so traffic keeps passing")
     q = sh("tc qdisc show dev enp1s0") + sh("tc qdisc show dev enp2s0")
     ok("netem" not in q and "clsact" not in q, "and the ports are clean")
+
+    # the installer can be run again at any time (to set up the WiFi later): same settings, page back
+    r = subprocess.run(["sh", os.path.join(HERE, "install.sh")], capture_output=True, text=True)
+    ok(r.returncode == 0 and "READY" in r.stdout, "install.sh can be run a second time: " + r.stdout[-300:])
+    ok(conf()["TOKEN"] == c["TOKEN"], "the access code and the settings are kept")
+    ok(bool(page.up()), "and the page answers again")
+    q = sh("tc qdisc show dev enp1s0") + sh("tc qdisc show dev enp2s0")
+    ok("netem" not in q, "with clean ports")
     print("ALL OK" if not fails else f"{fails} FAILED")
     if fails:
         print(sh("journalctl -u chaosbox -n 120 --no-pager", check=False))

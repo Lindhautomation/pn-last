@@ -6,3 +6,4 @@ pnlast-logs/
 tests/screenshots/
 node_modules/
 chaosbox-state/
+chaosbox-report.txt
