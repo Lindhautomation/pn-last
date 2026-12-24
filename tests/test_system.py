@@ -191,7 +191,9 @@ class Sys(unittest.TestCase):
         for n, t in (("current", "bad"), ("previous", "good"), ("pending", "0")):
             with open(os.path.join(root, n), "w") as f:
                 f.write(t + "\n")
-        env = {**os.environ, "CHAOSBOX_ROOT": root, "PORT_PLC": "p1", "PORT_DEVICES": "p2", "PORT_LOAD": "p3",
+        netdir = os.path.join(self.tmp.name, "netdir")
+        os.makedirs(netdir)
+        env = {**os.environ, "CHAOSBOX_ROOT": root, "CHAOSBOX_NETDIR": netdir, "PORT_PLC": "p1", "PORT_DEVICES": "p2", "PORT_LOAD": "p3",
                "PORT_TEST_RECV": "p4", "TOKEN": "tok", "PORT": "8470"}
         run = lambda: subprocess.run(["/bin/sh", script], env=env, capture_output=True, text=True, timeout=20)
         self.assertEqual(run().returncode, 3)
@@ -204,6 +206,9 @@ class Sys(unittest.TestCase):
         self.assertEqual(open(os.path.join(root, "failed")).read().strip(), "bad")
         self.assertFalse(os.path.exists(os.path.join(root, "pending")))
         self.assertIn("GOOD", run().stdout)
+        # the system is told to keep its hands off the four PROFINET ports
+        with open(os.path.join(netdir, "05-chaosbox-ports.network")) as f:
+            self.assertEqual(f.read(), "[Match]\nName=p1 p2 p3 p4\n\n[Link]\nUnmanaged=yes\n")
 
 
 class OverThePage(unittest.TestCase):
@@ -313,6 +318,14 @@ class OverThePage(unittest.TestCase):
         self.assertIn("TOKEN=(removed)", z.read("settings-file.txt").decode())
         self.assertNotIn("TOKEN=simulated", z.read("settings-file.txt").decode())
         self.assertIn(VERSION, z.read("read-me.txt").decode())
+        # the access code is blanked wherever it stands, also the one the server itself was started with
+        with open(os.path.join(self.system.state_dir, "note.json"), "w") as f:
+            f.write('{"seen": "http://box:8470/?token=simulated and --token %s"}' % "secret-code-1")
+        name, data = self.system.diagnostics({"x": {"url": "?token=secret-code-1"}}, secrets=("secret-code-1",))
+        z = zipfile.ZipFile(io.BytesIO(data))
+        for n in z.namelist():
+            self.assertNotIn(b"secret-code-1", z.read(n), n)
+            self.assertNotIn(b"token=simulated", z.read(n), n)
 
 
 if __name__ == "__main__":

@@ -22,15 +22,60 @@ UNIT=/etc/systemd/system/chaosbox.service
 
 echo "1/4 Installing what the program needs ..."
 apt-get update -q
-apt-get install -y -q python3 python3-tomli iproute2 ethtool avahi-daemon "linux-modules-extra-$(uname -r)" || {
-    echo "The installation of packages failed. Is the WiFi connected to the internet?"; exit 1; }
+apt-get install -y -q python3 python3-tomli iproute2 ethtool avahi-daemon wpasupplicant "linux-modules-extra-$(uname -r)" || {
+    echo "The installation of packages failed. Does the computer have internet? Put a cable from the home router"
+    echo "into one of its network sockets, wait a minute and run this script again."; exit 1; }
+
+# WiFi for the control link. Asked once, at the keyboard of the box. Without WiFi the box is reached through
+# the service port (a USB network adapter, see below). WIFI_NAME / WIFI_PASSWORD can also be given beforehand.
+WLAN=$(ls /sys/class/net | grep -E '^wl' | head -1 || true)
+NETPLAN_WIFI=/etc/netplan/60-chaosbox-wifi.yaml
+if [ -n "$WLAN" ] && [ ! -f "$NETPLAN_WIFI" ] && [ -z "${WIFI_NAME:-}" ] && [ -t 0 ]; then
+    echo
+    echo "WiFi: the laptop reaches the web page of the box over your WiFi."
+    printf "Name of the WiFi network (just press Enter to skip WiFi): "
+    read -r WIFI_NAME
+    if [ -n "$WIFI_NAME" ]; then
+        printf "Password of the WiFi network (not shown while you type): "
+        stty -echo; read -r WIFI_PASSWORD; stty echo; echo
+    fi
+fi
+if [ -n "$WLAN" ] && [ -n "${WIFI_NAME:-}" ]; then
+    esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+    cat > "$NETPLAN_WIFI" <<WIFIEOF
+network:
+  version: 2
+  wifis:
+    $WLAN:
+      dhcp4: true
+      access-points:
+        "$(esc "$WIFI_NAME")":
+          password: "$(esc "${WIFI_PASSWORD:-}")"
+WIFIEOF
+    chmod 600 "$NETPLAN_WIFI"
+    if netplan generate 2>/dev/null; then
+        netplan apply 2>/dev/null || true
+        i=0   # give the WiFi up to 30 s to connect, so its address can be printed at the end
+        while [ "$i" -lt 30 ] && ! ip -4 -o addr show dev "$WLAN" 2>/dev/null | grep -q inet; do i=$((i + 1)); sleep 1; done
+        if ip -4 -o addr show dev "$WLAN" 2>/dev/null | grep -q inet; then echo "WiFi $WIFI_NAME is connected on $WLAN."
+        else echo "WiFi $WIFI_NAME is set up on $WLAN but has not connected yet. Check the name and the password if it stays so."; fi
+    else
+        rm -f "$NETPLAN_WIFI"
+        echo "The WiFi settings were not accepted by the system, so WiFi is NOT set up. The installation goes on."
+    fi
+elif [ -z "$WLAN" ]; then
+    echo "No WiFi card was found in this computer. The box is reached through the service port."
+fi
 
 echo "2/4 Settings ..."
 if [ ! -f "$CONF" ]; then
     # the four wired ports in the order the system numbers them (enp1s0 ... on this computer)
     # (a USB network adapter is the service port and is left out)
+    # and so is a port that is only a part of another one (seen on virtual machines)
     set -- $(for n in $(ls /sys/class/net | grep -E '^(en|eth)' | sort); do
-                 grep -q '^usb:' "/sys/class/net/$n/device/modalias" 2>/dev/null || echo "$n"; done | head -4)
+                 grep -q '^usb:' "/sys/class/net/$n/device/modalias" 2>/dev/null && continue
+                 [ -e "/sys/class/net/$n/master" ] && continue
+                 echo "$n"; done | head -4)
     if [ $# -lt 4 ]; then
         echo "Found only $# wired ports ($*). Write the port names in $CONF by hand and run the script again."
         printf 'PORT_PLC=\nPORT_DEVICES=\nPORT_LOAD=\nPORT_TEST_RECV=\nTOKEN=%s\nPORT=8470\n' \
@@ -112,6 +157,23 @@ if [ -f "$D/pending" ]; then
         rm -f "$D/pending" "$D/previous"
     fi
 fi
+# The four PROFINET ports belong to this program alone: the system must not ask for addresses on them
+# (a factory setting with DHCP would otherwise send its questions into the PROFINET network).
+N=${CHAOSBOX_NETDIR:-/etc/systemd/network}
+if [ -d "$N" ]; then
+    printf '[Match]\nName=%s %s %s %s\n\n[Link]\nUnmanaged=yes\n' "$PORT_PLC" "$PORT_DEVICES" "$PORT_LOAD" "$PORT_TEST_RECV" \
+        > "$N/05-chaosbox-ports.network.new"
+    if ! cmp -s "$N/05-chaosbox-ports.network.new" "$N/05-chaosbox-ports.network"; then
+        mv "$N/05-chaosbox-ports.network.new" "$N/05-chaosbox-ports.network"
+        networkctl reload 2>/dev/null || true
+    else
+        rm -f "$N/05-chaosbox-ports.network.new"
+    fi
+fi
+for p in "$PORT_PLC" "$PORT_DEVICES" "$PORT_LOAD" "$PORT_TEST_RECV"; do
+    ip addr flush dev "$p" 2>/dev/null || true
+    ip link set "$p" up 2>/dev/null || true
+done
 cd "$D/versions/$cur" || exit 1
 exec /usr/bin/python3 -m pnlast serve --bridge "${PORT_PLC},${PORT_DEVICES}" --adapter "${PORT_LOAD}" \
     --test-ports "${PORT_LOAD},${PORT_TEST_RECV}" --token "${TOKEN}" --port "${PORT}" \
@@ -127,8 +189,6 @@ After=network.target
 [Service]
 EnvironmentFile=$CONF
 Environment=CHAOSBOX_MANAGED=1
-# the test ports must be up and without address before the program starts
-ExecStartPre=/bin/sh -c 'for p in \${PORT_LOAD} \${PORT_TEST_RECV}; do ip addr flush dev \$\$p; ip link set \$\$p up; done'
 ExecStart=/bin/sh $ROOT/start.sh
 # whatever happens to the program, no disturbance may stay on the link
 ExecStopPost=/bin/sh -c 'for p in \${PORT_PLC} \${PORT_DEVICES}; do tc qdisc del dev \$\$p root 2>/dev/null; tc qdisc del dev \$\$p clsact 2>/dev/null; done; true'
@@ -155,10 +215,12 @@ until python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.
 done
 
 echo
-echo "READY. Open one of these addresses on the laptop or the phone (same WiFi):"
-echo "    http://$(hostname).local:$PORT/?token=$TOKEN"
-for a in $(hostname -I); do echo "    http://$a:$PORT/?token=$TOKEN"; done
-echo "Or without WiFi: plug a USB network adapter into the box and a cable from it to the laptop, then open"
-echo "    http://$SERVICE_ADDR:$PORT/"
+echo "READY. The four network sockets now belong to the Chaos Box: a cable from the router in one of them"
+echo "no longer gives internet. Open the web page from the laptop in one of these ways:"
+echo "  1. Over WiFi (laptop on the same WiFi as the box):"
+echo "         http://$(hostname).local:$PORT/?token=$TOKEN"
+for a in $(hostname -I); do echo "         http://$a:$PORT/?token=$TOKEN"; done
+echo "  2. Without WiFi: plug a USB network adapter into the box and a cable from it to the laptop, then open"
+echo "         http://$SERVICE_ADDR:$PORT/"
 echo "Then go to the tab Hälsa. Ports: $PORT_PLC towards the PLC, $PORT_DEVICES towards the devices,"
 echo "$PORT_LOAD net load and bench loop sender, $PORT_TEST_RECV bench loop receiver."

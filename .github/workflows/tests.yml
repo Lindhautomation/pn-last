@@ -28,6 +28,13 @@ jobs:
           sudo modprobe sch_netem || true
       - name: Real bridge on virtual cables, placement and disturbances (root)
         run: sudo -E env "PATH=$PATH" python -m unittest tests.test_box -v
+  install:
+    runs-on: ubuntu-22.04   # install.sh for real: service, restart, ports, new version, fallback (tests/install_check.py)
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the Chaos Box on this machine and use it through its web page
+        run: sudo python3 tests/install_check.py
+        timeout-minutes: 15
   windows:
     runs-on: windows-latest   # parsing, limits, dry run, CLI; Npcap sending is tested in the rig
     steps:

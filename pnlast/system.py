@@ -125,7 +125,8 @@ class System:
                      "usb": False} for i, p in enumerate(self.sim_ports)] + (
                 [{"name": "usb-service", "mac": "02:00:00:00:00:05", "link": True, "speed_mbit": 1000, "usb": True}]
                 if self.service_addr else [])
-        out = []
+        out, conf = [], self._conf()
+        roles = {conf.get(k) for k, _ in ROLES}
         try:
             names = sorted(os.listdir(self.sys_net))
         except OSError:
@@ -133,8 +134,10 @@ class System:
         for n in names:
             base = os.path.join(self.sys_net, n)
             # physical and wired: has a device behind it and is not a WiFi card
-            if not os.path.exists(os.path.join(base, "device")) or os.path.exists(os.path.join(base, "wireless")) \
-                    or os.path.exists(os.path.join(base, "phy80211")):
+            # (a port that already has a role is shown whatever it is, so it can always be changed)
+            if n not in roles and (not os.path.exists(os.path.join(base, "device"))
+                                   or os.path.exists(os.path.join(base, "wireless"))
+                                   or os.path.exists(os.path.join(base, "phy80211"))):
                 continue
             speed = _read(os.path.join(base, "speed"))
             out.append({"name": n, "mac": _read(os.path.join(base, "address")),
@@ -237,20 +240,28 @@ class System:
                 else "warn" if abs(off) > CLOCK_WARN_S else "ok"}
 
     # ------------------------------------------------------------ diagnostics
-    def diagnostics(self, parts: dict) -> tuple[str, bytes]:
-        """One zip for fault finding. `parts` = what the server knows (status, box). No access code in it."""
+    def diagnostics(self, parts: dict, secrets: tuple = ()) -> tuple[str, bytes]:
+        """One zip for fault finding. `parts` = what the server knows (status, box). No access code in it:
+        every place where the code stands is blanked, in every file (the program's own log names it at start)."""
+        hide = [x for x in {*secrets, self._conf().get("TOKEN", "")} if x and len(x) >= 4]
+
+        def clean(text: str) -> str:
+            for x in hide:
+                text = text.replace(x, "(removed)")
+            return SECRET_RE.sub(r"\1(removed)", text)
+
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr("read-me.txt", f"Chaos Box diagnostics, version {VERSION}, made {_utc()} UTC.\n"
                        "The access code of the web page is removed. The addresses of the neighbours in the rig are in here.\n")
             for name, data in parts.items():
-                z.writestr(f"{name}.json", json.dumps(data, indent=1, default=str))
-            z.writestr("system.json", json.dumps(self.view(), indent=1, default=str))
+                z.writestr(f"{name}.json", clean(json.dumps(data, indent=1, default=str)))
+            z.writestr("system.json", clean(json.dumps(self.view(), indent=1, default=str)))
             if self.conf_path:
-                z.writestr("settings-file.txt", SECRET_RE.sub(r"\1(removed)", _read(self.conf_path)))
+                z.writestr("settings-file.txt", clean(_read(self.conf_path)))
             for f in sorted(os.listdir(self.state_dir)):
                 if f.endswith(".json"):
-                    z.writestr("state/" + f, _read(os.path.join(self.state_dir, f)))
+                    z.writestr("state/" + f, clean(_read(os.path.join(self.state_dir, f))))
             if not self.simulate:
                 for name, cmd in (("program-log.txt", ["journalctl", "-u", self.service, "-n", "3000", "--no-pager"]),
                                   ("ports.txt", ["ip", "-s", "-d", "link"]), ("addresses.txt", ["ip", "-br", "addr"]),
@@ -258,7 +269,7 @@ class System:
                                   ("time.txt", ["timedatectl"])):
                     try:
                         r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-                        z.writestr(name, SECRET_RE.sub(r"\1(removed)", r.stdout + r.stderr))
+                        z.writestr(name, clean(r.stdout + r.stderr))
                     except (OSError, subprocess.SubprocessError) as e:
                         z.writestr(name, f"could not be read: {e}\n")
         return f"chaosbox-diagnostics-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}.zip", buf.getvalue()

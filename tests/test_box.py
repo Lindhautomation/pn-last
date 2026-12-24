@@ -120,6 +120,7 @@ class SimulatedBox(unittest.TestCase):
 
         code, j = self.call("/api/disturb", drop)
         self.assertEqual(code, 200, j)
+        self.wait(lambda: len(self.ctl.dist.tc.active) == 2)
         self.assertEqual(self.ctl.dist.tc.active, {"portA": ["loss", "5%"], "portB": ["loss", "5%"]})
         _, st = self.call("/api/status")
         self.assertTrue(st["box"]["disturbing"])
@@ -139,6 +140,8 @@ class SimulatedBox(unittest.TestCase):
     def test_direction(self):
         self.call("/api/placement", {"source": "heard"})
         self.call("/api/disturb", {"fault": "jitter", "level": 500, "time_s": 30, "direction": "to_devices"})
+        # the disturbance is put on by its own thread, a moment after the answer
+        self.wait(lambda: bool(self.ctl.dist.tc.active))
         self.assertEqual(self.ctl.dist.tc.active, {"portB": ["slot", "25us", "500us"]})
 
     def test_moved_box_is_refused(self):

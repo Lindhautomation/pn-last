@@ -336,8 +336,9 @@ class Controller:
             return s.update_discard()
         raise LookupError("not found")
 
-    def diagnostics(self) -> tuple[str, bytes]:
-        return self._sys().diagnostics({"status": self.status(), "box": self.box_view(), "logs": self.list_logs()})
+    def diagnostics(self, token: str | None = None) -> tuple[str, bytes]:
+        return self._sys().diagnostics({"status": self.status(), "box": self.box_view(), "logs": self.list_logs()},
+                                       secrets=(token,) if token else ())
 
     def calibrate(self, body: dict) -> dict:
         """The guided calibration of the injector's current sensor: begin, next (with the measured mA), cancel."""
@@ -496,7 +497,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/system":
                 return self._send(200, {"present": bool(ctl.system), **(ctl.system.view() if ctl.system else {})})
             if path == "/api/system/diagnostics":
-                name, data = ctl.diagnostics()
+                name, data = ctl.diagnostics(self.token)
                 self.send_response(200)
                 self.send_header("Content-Type", "application/zip")
                 self.send_header("Content-Disposition", f'attachment; filename="{name}"')
