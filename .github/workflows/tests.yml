@@ -37,14 +37,15 @@ jobs:
       matrix:
         os: [ubuntu-22.04, ubuntu-24.04]   # which of the two the real computer carries is not known yet
         rounds: ["10"]
-        exclude:                          # Ubuntu 24.04 stops answering on the second gap run: fault finding
+        exclude:
           - {os: ubuntu-24.04, rounds: "10"}
-        include:
-          - {os: ubuntu-24.04, rounds: "0"}
-          - {os: ubuntu-24.04, rounds: "3", trace: sync, pause: "0"}
-          - {os: ubuntu-24.04, rounds: "3", trace: async, pause: "0"}
-          - {os: ubuntu-24.04, rounds: "3", trace: "off", pause: "1"}
-          - {os: ubuntu-24.04, rounds: "3", trace: "off", pause: "0"}
+        include:                          # fault finding: the runs that stopped answering, repeated
+          - {os: ubuntu-24.04, rounds: "10", trace: "off", pause: "0", copy: a}
+          - {os: ubuntu-24.04, rounds: "10", trace: "off", pause: "0", copy: b}
+          - {os: ubuntu-24.04, rounds: "10", trace: "off", pause: "0", copy: c}
+          - {os: ubuntu-24.04, rounds: "10", trace: "off", pause: "0", copy: d}
+          - {os: ubuntu-24.04, rounds: "10", trace: async, pause: "0", copy: e}
+          - {os: ubuntu-24.04, rounds: "10", trace: async, pause: "0", copy: f}
     runs-on: ${{ matrix.os }}   # install.sh for real: service, restart, ports, new version, fallback (tests/install_check.py)
     steps:
       - uses: actions/checkout@v4
@@ -52,7 +53,7 @@ jobs:
         env:
           PROGRESS_TOKEN: ${{ github.token }}
           PROGRESS_URL: ${{ github.api_url }}/repos/${{ github.repository }}/statuses/${{ github.event.pull_request.head.sha || github.sha }}
-          PROGRESS_NAME: progress-${{ matrix.os }}-${{ matrix.rounds }}-${{ matrix.trace }}-${{ matrix.pause }}
+          PROGRESS_NAME: progress-${{ matrix.os }}-${{ matrix.rounds }}-${{ matrix.trace }}-${{ matrix.copy }}
           TRACE_MODE: ${{ matrix.trace || 'sync' }}
           ROUND_PAUSE: ${{ matrix.pause || '0' }}
         run: sudo -E CHAOSBOX_GAP_ROUNDS=${{ matrix.rounds }} timeout -s KILL 540 python3 -u tests/install_check.py
