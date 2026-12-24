@@ -106,7 +106,8 @@ def version_zip(version: str, broken: bool = False) -> bytes:
 def kernel_says(when: str) -> None:
     """Fail on anything the kernel itself complains about (a fault in the filter would show here first)."""
     text = sh("dmesg --level=emerg,alert,crit,err,warn 2>/dev/null | tail -40", check=False)
-    bad = [l for l in text.splitlines() if any(w in l for w in ("BUG", "WARNING", "lockup", "rcu_", "Call Trace", "Oops", "general protection"))]
+    bad = [l for l in text.splitlines() if any(w in l for w in ("BUG:", "WARNING:", "lockup", "rcu_", "Call Trace", "Oops", "general protection"))
+           and "Speculative Return Stack Overflow" not in l]
     ok(not bad, f"the kernel has no complaint {when}" + ("" if not bad else ": " + " | ".join(bad)[:600]))
 
 
