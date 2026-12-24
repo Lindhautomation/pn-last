@@ -168,7 +168,8 @@ class FirstTests:
         return self.dist.gap_ok, {"problem": self.dist.gap_problem}
 
     def _t_gap(self):
-        r = self._with_fault({"fault": "gap", "level": 3, "every_s": 1}, count=4000)
+        # 3500 frames, one a millisecond: the events come at about 0, 1, 2 and 3 s, so none falls on the end of the run
+        r = self._with_fault({"fault": "gap", "level": 3, "every_s": 1}, count=3500)
         counted = self.dist.last.get("counted") or {}
         if "deleted" in counted:    # what the filter itself says it deleted, against what the probe misses
             r["filter_deleted"] = counted["deleted"]

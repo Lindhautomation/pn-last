@@ -152,12 +152,17 @@ def main() -> int:
     r = subprocess.run(["sh", os.path.join(HERE, "install.sh"), "check"], capture_output=True, text=True)
     print(r.stdout[-3000:], r.stderr[-1000:])
     env = dict(os.environ)
-    if "four wired ports found: enp1s0 enp2s0 enp3s0 enp4s0" in r.stdout and r.returncode == 0:
-        ok(True, "the check finds the four ports")
+    import re
+    m = re.search(r"wired ports found[:( ]+([^)\n]*)", r.stdout)
+    found = m.group(1).split() if m else []
+    ok(r.returncode == 0 and len(found) >= 4, "the check lists the wired ports: " + " ".join(found))
+    if len(found) > 4:
+        ok("ATTENTION" in r.stdout.split("wired ports found")[0].splitlines()[-1], "it warns when there are more than four (the test machine has its own)")
+    if found[:4] == ["enp1s0", "enp2s0", "enp3s0", "enp4s0"]:
+        ok(True, "the first four are the test ports, so the installer picks by itself")
     else:
-        # Some test machines have one more network port of their own. The installer would take it as a box
-        # port and cut the machine off (seen on Ubuntu 24.04, 24 Dec 2026). There the four ports are named.
-        ok("ATTENTION" in r.stdout and "wired ports found" in r.stdout, "the check warns when there are more than four ports")
+        # Some test machines have a port of their own that sorts between the test ports. The installer would
+        # take it as a box port and cut the machine off (seen on Ubuntu 24.04, 24 Dec 2026): name the four.
         env["CHAOSBOX_PORTS"] = "enp1s0 enp2s0 enp3s0 enp4s0"
         r = subprocess.run(["sh", os.path.join(HERE, "install.sh"), "check"], capture_output=True, text=True, env=env)
         ok("four wired ports found: enp1s0 enp2s0 enp3s0 enp4s0" in r.stdout, "with the four ports named, the check takes those")
@@ -242,7 +247,7 @@ def main() -> int:
             time.sleep(0.5)
         last_utc = res.get("utc")
         d = res.get("detail") or {}
-        ok(bool(res.get("ok")) and d.get("filter_deleted") == d.get("lost") and d.get("gap_lengths") == [3],
+        ok(bool(res.get("ok")) and d.get("filter_deleted") == d.get("lost") and d.get("cut_by_end") == 0 and d.get("gap_lengths") == [3],
            f"frame gaps, round {n + 2}: gaps at {d.get('gap_at')}, lost {d.get('lost')}, filter deleted {d.get('filter_deleted')}, cut by end {d.get('cut_by_end')}")
 
     kernel_says("after the frame gap rounds")
