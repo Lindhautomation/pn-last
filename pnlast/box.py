@@ -166,13 +166,23 @@ def probe_summary(sent: int, got: dict[int, tuple[float, int]], order: list[int]
             runs.append(run)
             run = 0
         longest = max(longest, run)
+    cut_by_end = run              # frames missing at the very end: a gap the end of the run cut short
     if run:
         runs.append(run)
+    # where every gap starts (frame number) and how long it is, for fault finding
+    where, start = [], None
+    for i in range(sent + 1):
+        if i < sent and i not in got:
+            start = i if start is None else start
+        elif start is not None:
+            where.append([start, i - start])
+            start = None
     delays = sorted(d for d, _ in got.values())
     out_of_order = sum(1 for a, b in zip(order, order[1:]) if b < a)
     res = {"sent": sent, "received": len(got), "lost": len(lost),
            "lost_pct": round(100.0 * len(lost) / sent, 3) if sent else 0.0,
-           "longest_gap": longest, "gaps": len(runs), "gap_lengths": sorted(set(runs)), "out_of_order": out_of_order}
+           "longest_gap": longest, "gaps": len(runs), "gap_lengths": sorted(set(runs)), "out_of_order": out_of_order,
+           "gap_at": where[:40], "cut_by_end": cut_by_end}
     if delays:
         res.update(delay_min_us=round(delays[0] * 1e6), delay_avg_us=round(sum(delays) / len(delays) * 1e6),
                    delay_p99_us=round(delays[min(len(delays) - 1, int(len(delays) * 0.99))] * 1e6),

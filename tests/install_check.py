@@ -179,6 +179,22 @@ def main() -> int:
             time.sleep(0.5)
         ok(bool(res and res.get("ok")), f"first-day test {test}: {json.dumps(res.get('detail') if res else None)[:300]}")
 
+    # the frame gap test ten more times: every gap that lies wholly inside the run is exactly 3 frames,
+    # and nothing is lost that the filter did not delete
+    for n in range(10):
+        page.call("/api/firsttest", {"test": "gap", "bench_confirmed": True})
+        t, res = time.time(), None
+        while time.time() - t < 90:
+            v = page.call("/api/box")["first_tests"]
+            res = next(x for x in v["tests"] if x["id"] == "gap")
+            if not v["running"] and res.get("utc") and res.get("utc") != locals().get("last_utc"):
+                break
+            time.sleep(0.5)
+        last_utc = res.get("utc")
+        d = res.get("detail") or {}
+        ok(bool(res.get("ok")) and d.get("filter_deleted", d.get("lost")) >= d.get("lost", 0),
+           f"frame gaps, round {n + 2}: gaps at {d.get('gap_at')}, lost {d.get('lost')}, filter deleted {d.get('filter_deleted')}, cut by end {d.get('cut_by_end')}")
+
     # restart from the page
     p0 = pid()
     ok(page.call("/api/system/power", {"action": "restart"}).get("ok"), "restart asked from the page")

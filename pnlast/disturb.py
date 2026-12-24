@@ -292,7 +292,7 @@ class Disturber:
                       **({} if step is None else {"step": step}))
             if own_log:
                 log.close()
-            self.last = {**self.current, "result": result, "reason": stop.reason, "ended": time.time()}
+            self.last = {**self.current, "result": result, "reason": stop.reason, "ended": time.time(), "counted": stats}
             self.current = {}
 
     def request_stop(self, reason: str) -> bool:
