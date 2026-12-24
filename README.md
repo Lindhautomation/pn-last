@@ -39,6 +39,11 @@ diagnosis rules of Profinet-analys. Besides the net load, `pnlast serve --bridge
   about one start of eight on kernel 7.0. `install.sh` no longer ends a successful installation with "THE
   INSTALLATION STOPPED" (fault in 0.3.7), and `CHAOSBOX_PORTS="p1 p2 p3 p4"` names the four ports on a computer
   with more than four. The bench gap test shows where each gap lies (`gap_at`) and what the filter counted.
+- from 0.3.9: the bench test "Jitter 2000 µs" is judged on 99 of 100 frames (one frame that the computer itself
+  held back for 6 ms failed it once on a test machine); the largest delay is still shown.
+  FIXED: the access code that the installer makes could begin with "-" (about 1 install of 64), and then the
+  program never started ("argument --token: expected one argument"). The code is now made of 0-9 and a-f only,
+  and one that begins with "-" works too.
 - from 0.3.5: **service port** (Mattias 22 Dec 2026). Any USB network adapter plugged into the box gets the fixed
   address 192.168.77.1 and hands the laptop on its cable an address by itself. `http://192.168.77.1:8470/` there
   opens the page with its access code, so no WiFi is needed and a lost address is no problem. Nothing is routed

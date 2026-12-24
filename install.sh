@@ -93,7 +93,7 @@ report() {
     if [ -f "$CONF" ]; then grep -v '^TOKEN=' "$CONF" || true; else echo "not installed yet (no $CONF)"; fi
     if [ -f "$UNIT" ]; then
         echo "service: $(systemctl is-active chaosbox 2>/dev/null || true)"
-        journalctl -u chaosbox -n 40 --no-pager 2>/dev/null | sed 's/token=[^ ]*/token=(removed)/g; s/--token [^ ]*/--token (removed)/g' || true
+        journalctl -u chaosbox -n 40 --no-pager 2>/dev/null | sed 's/token=[^ ]*/token=(removed)/g; s/--token[ =][^ ]*/--token (removed)/g' || true
     fi
 }
 verdict() {       # the short answer to "can I install?"
@@ -223,7 +223,7 @@ if [ ! -f "$CONF" ]; then
     if [ $# -lt 4 ]; then
         echo "Found only $# wired ports ($*). Write the port names in $CONF by hand and run the script again."
         printf 'PORT_PLC=\nPORT_DEVICES=\nPORT_LOAD=\nPORT_TEST_RECV=\nTOKEN=%s\nPORT=8470\n' \
-            "$(python3 -c 'import secrets; print(secrets.token_urlsafe(9))')" > "$CONF"
+            "$(python3 -c 'import secrets; print(secrets.token_hex(9))')" > "$CONF"
         chmod 600 "$CONF"
         exit 1
     fi
@@ -234,7 +234,7 @@ PORT_DEVICES=$2
 PORT_LOAD=$3
 PORT_TEST_RECV=$4
 # the access token is part of the address of the web page
-TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(9))')
+TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(9))')
 PORT=8470
 # the service port: a USB network adapter gets this fixed address (see below)
 SERVICE_ADDR=192.168.77.1
@@ -321,7 +321,7 @@ for p in "$PORT_PLC" "$PORT_DEVICES" "$PORT_LOAD" "$PORT_TEST_RECV"; do
 done
 cd "$D/versions/$cur" || exit 1
 exec /usr/bin/python3 -m pnlast serve --bridge "${PORT_PLC},${PORT_DEVICES}" --adapter "${PORT_LOAD}" \
-    --test-ports "${PORT_LOAD},${PORT_TEST_RECV}" --token "${TOKEN}" --port "${PORT}" \
+    --test-ports "${PORT_LOAD},${PORT_TEST_RECV}" "--token=${TOKEN}" --port "${PORT}" \
     --log-dir /var/lib/chaosbox/logs --state-dir /var/lib/chaosbox/state \
     --conf /etc/chaosbox.conf --install-dir "$D" --service-addr "${SERVICE_ADDR:-}"
 STARTEOF

@@ -353,6 +353,13 @@ def main() -> int:
     ok(bool(page.up()), "and the page answers again")
     q = sh("tc qdisc show dev enp1s0") + sh("tc qdisc show dev enp2s0")
     ok("netem" not in q, "with clean ports")
+    # an access code that begins with "-" (0.3.8 and older made one in about 1 install of 64, and the
+    # program then never started: "argument --token: expected one argument")
+    sh("sed -i 's/^TOKEN=.*/TOKEN=-Ab_cd-Ef12/' /etc/chaosbox.conf && systemctl restart chaosbox")
+    page.token = "-Ab_cd-Ef12"
+    ok(bool(page.up()), 'the program starts with an access code that begins with "-"')
+    r = subprocess.run(["sh", os.path.join(HERE, "install.sh")], capture_output=True, text=True, env=env)
+    ok(r.returncode == 0 and "STOPPED" not in r.stdout and bool(page.up()), "and the installer runs with it too")
     print("ALL OK" if not fails else f"{fails} FAILED")
     if fails:
         print(sh("journalctl -u chaosbox -n 120 --no-pager", check=False))
