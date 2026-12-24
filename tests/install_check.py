@@ -27,7 +27,25 @@ from pnlast import VERSION  # noqa: E402
 fails = 0
 
 
+def trace(text):
+    """Fault finding on a test machine that stops answering: the last step reached is left on GitHub
+    as a commit status, since the log of a dead machine never arrives."""
+    url, tok = os.environ.get("PROGRESS_URL"), os.environ.get("PROGRESS_TOKEN")
+    if not url or not tok:
+        return
+    import urllib.request
+    body = json.dumps({"state": "pending", "context": os.environ.get("PROGRESS_NAME", "install-progress"),
+                       "description": (time.strftime("%H:%M:%S ") + text)[:139]}).encode()
+    req = urllib.request.Request(url, data=body, method="POST", headers={
+        "Authorization": "Bearer " + tok, "Accept": "application/vnd.github+json", "Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(req, timeout=5).read()
+    except Exception as e:      # never let the trace itself fail the check
+        print("trace failed:", e, flush=True)
+
+
 def ok(cond, text):
+    trace(("OK " if cond else "FAIL ") + text)
     sys.stdout.flush()
     global fails
     print(("OK   " if cond else "FAIL ") + text, flush=True)
@@ -192,13 +210,16 @@ def main() -> int:
     # and nothing is lost that the filter did not delete
     for n in range(int(os.environ.get("CHAOSBOX_GAP_ROUNDS", "10"))):
         kernel_says(f"before frame gap round {n + 2}")
+        trace(f"round {n + 2}: asking for the gap test")
         page.call("/api/firsttest", {"test": "gap", "bench_confirmed": True})
+        trace(f"round {n + 2}: asked, now waiting")
         t, res = time.time(), None
         while time.time() - t < 90:
             v = page.call("/api/box")["first_tests"]
             res = next(x for x in v["tests"] if x["id"] == "gap")
             if not v["running"] and res.get("utc") and res.get("utc") != locals().get("last_utc"):
                 break
+            trace(f"round {n + 2}: running={v['running']} after {time.time() - t:.1f} s, disturbance={json.dumps(page.call('/api/status').get('disturbance', {}))[:60]}")
             time.sleep(0.5)
         last_utc = res.get("utc")
         d = res.get("detail") or {}

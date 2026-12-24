@@ -29,31 +29,29 @@ jobs:
       - name: Real bridge on virtual cables, placement and disturbances (root)
         run: sudo -E env "PATH=$PATH" python -m unittest tests.test_box -v
   install:
+    permissions:
+      contents: read
+      statuses: write
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, ubuntu-24.04]   # which of the two the real computer carries is not known yet
         rounds: ["10"]
-        exclude:                          # Ubuntu 24.04 stops answering on the second gap run: see gapstress
+        exclude:                          # Ubuntu 24.04 stops answering on the second gap run: fault finding
           - {os: ubuntu-24.04, rounds: "10"}
         include:
           - {os: ubuntu-24.04, rounds: "0"}
+          - {os: ubuntu-24.04, rounds: "2"}
     runs-on: ${{ matrix.os }}   # install.sh for real: service, restart, ports, new version, fallback (tests/install_check.py)
     steps:
       - uses: actions/checkout@v4
       - name: Install the Chaos Box on this machine and use it through its web page
-        run: sudo CHAOSBOX_GAP_ROUNDS=${{ matrix.rounds }} timeout -s KILL 540 python3 -u tests/install_check.py
+        env:
+          PROGRESS_TOKEN: ${{ github.token }}
+          PROGRESS_URL: ${{ github.api_url }}/repos/${{ github.repository }}/statuses/${{ github.event.pull_request.head.sha || github.sha }}
+          PROGRESS_NAME: install-progress-${{ matrix.os }}-${{ matrix.rounds }}
+        run: sudo -E CHAOSBOX_GAP_ROUNDS=${{ matrix.rounds }} timeout -s KILL 540 python3 -u tests/install_check.py
         timeout-minutes: 12
-  gapstress:                              # fault finding, to be removed: which way of loading stops Ubuntu 24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [idle, traffic, oneport, nounpin, pause, keep]
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - run: sudo timeout -s KILL 240 python3 -u -m tests.gap_stress ${{ matrix.mode }}
-        timeout-minutes: 6
   windows:
     runs-on: windows-latest   # parsing, limits, dry run, CLI; Npcap sending is tested in the rig
     steps:
