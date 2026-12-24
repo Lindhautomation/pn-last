@@ -28,6 +28,7 @@ fails = 0
 
 
 def ok(cond, text):
+    sys.stdout.flush()
     global fails
     print(("OK   " if cond else "FAIL ") + text, flush=True)
     if not cond:
@@ -100,6 +101,13 @@ def version_zip(version: str, broken: bool = False) -> bytes:
                 data = b'raise SystemExit("this version is broken on purpose")\n'
             z.writestr(f"chaos-box-{version}/{f}", data)
     return buf.getvalue()
+
+
+def kernel_says(when: str) -> None:
+    """Fail on anything the kernel itself complains about (a fault in the filter would show here first)."""
+    text = sh("dmesg --level=emerg,alert,crit,err,warn 2>/dev/null | tail -40", check=False)
+    bad = [l for l in text.splitlines() if any(w in l for w in ("BUG", "WARNING", "lockup", "rcu_", "Call Trace", "Oops", "general protection"))]
+    ok(not bad, f"the kernel has no complaint {when}" + ("" if not bad else ": " + " | ".join(bad)[:600]))
 
 
 def main() -> int:
@@ -181,7 +189,8 @@ def main() -> int:
 
     # the frame gap test ten more times: every gap that lies wholly inside the run is exactly 3 frames,
     # and nothing is lost that the filter did not delete
-    for n in range(10):
+    for n in range(int(os.environ.get("CHAOSBOX_GAP_ROUNDS", "10"))):
+        kernel_says(f"before frame gap round {n + 2}")
         page.call("/api/firsttest", {"test": "gap", "bench_confirmed": True})
         t, res = time.time(), None
         while time.time() - t < 90:
@@ -194,6 +203,8 @@ def main() -> int:
         d = res.get("detail") or {}
         ok(bool(res.get("ok")) and d.get("filter_deleted", d.get("lost")) >= d.get("lost", 0),
            f"frame gaps, round {n + 2}: gaps at {d.get('gap_at')}, lost {d.get('lost')}, filter deleted {d.get('filter_deleted')}, cut by end {d.get('cut_by_end')}")
+
+    kernel_says("after the frame gap rounds")
 
     # restart from the page
     p0 = pid()
