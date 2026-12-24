@@ -33,6 +33,12 @@ diagnosis rules of Profinet-analys. Besides the net load, `pnlast serve --bridge
   no access code). The WiFi question is asked again when the WiFi does not connect, the installer warns before it
   takes the four sockets on a computer with neither WiFi nor a USB network adapter, and it can be run again
   without internet. The installation check runs on Ubuntu 22.04 and 24.04.
+- from 0.3.8: the frame gap filter is put on both bridge ports when the program starts and stays there, switched
+  off. A frame gap disturbance only writes the filter's table (with the ports of its direction), so nothing on the
+  link changes when it starts or stops. Before, the filter was loaded at each start, which cost one extra frame in
+  about one start of eight on kernel 7.0. `install.sh` no longer ends a successful installation with "THE
+  INSTALLATION STOPPED" (fault in 0.3.7), and `CHAOSBOX_PORTS="p1 p2 p3 p4"` names the four ports on a computer
+  with more than four. The bench gap test shows where each gap lies (`gap_at`) and what the filter counted.
 - from 0.3.5: **service port** (Mattias 22 Dec 2026). Any USB network adapter plugged into the box gets the fixed
   address 192.168.77.1 and hands the laptop on its cable an address by itself. `http://192.168.77.1:8470/` there
   opens the page with its access code, so no WiFi is needed and a lost address is no problem. Nothing is routed
