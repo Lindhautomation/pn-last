@@ -162,11 +162,12 @@ class Sys(unittest.TestCase):
         self.assertEqual(self.read("previous"), info["name"])
         self.assertEqual(self.sys.actions, ["restart", "restart"])
         # a zip without a top folder works too, and a third version removes the oldest once it has started
-        info2 = self.sys.update_upload(version_zip("9.9.10", prefix=""))
+        same = version_zip("9.9.10", prefix="")     # the very same file twice (a zip made again later differs in its times)
+        info2 = self.sys.update_upload(same)
         self.sys.update_install()
         self.sys.update_started_ok()
         self.assertEqual(sorted(os.listdir(os.path.join(self.root, "versions"))), sorted(["0.0.1-installed", info2["name"]]))
-        self.sys.update_upload(version_zip("9.9.10", prefix=""))
+        self.sys.update_upload(same)
         with self.assertRaises(BoxError):                                              # the one that already runs
             self.sys.update_install()
         self.sys.update_discard()
