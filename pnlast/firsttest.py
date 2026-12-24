@@ -168,5 +168,12 @@ class FirstTests:
         return self.dist.gap_ok, {"problem": self.dist.gap_problem}
 
     def _t_gap(self):
-        r = self._with_fault({"fault": "gap", "level": 3, "every_s": 1}, count=4000)
-        return r["gap_lengths"] == [3] and 3 <= r["gaps"] <= 5 and r["out_of_order"] == 0, r
+        # 3500 frames, one a millisecond: the events come at about 0, 1, 2 and 3 s, so none falls on the end of the run
+        r = self._with_fault({"fault": "gap", "level": 3, "every_s": 1}, count=3500)
+        counted = self.dist.last.get("counted") or {}
+        if "deleted" in counted:    # what the filter itself says it deleted, against what the probe misses
+            r["filter_deleted"] = counted["deleted"]
+        # A gap that the end of the run cut short (the event came on the last frames) is not a fault of the
+        # filter: it is judged on the gaps that lie wholly inside the run.
+        whole = [n for at, n in r["gap_at"] if at + n < r["sent"]]
+        return bool(whole) and set(whole) == {3} and 3 <= r["gaps"] <= 5 and r["out_of_order"] == 0, r

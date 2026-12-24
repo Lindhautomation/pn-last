@@ -230,7 +230,7 @@ def cmd_serve(args) -> int:
             ctl.thread.join(5)
         if ctl.dist:     # the bridge itself stays up, so traffic keeps passing when the program is not running
             ctl.dist.join(5)
-            ctl.dist.clear_all()
+            ctl.dist.clear_all(final=True)
             box.close()
         srv.server_close()
     return 0

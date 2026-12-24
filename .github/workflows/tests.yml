@@ -37,8 +37,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install the Chaos Box on this machine and use it through its web page
-        run: sudo python3 tests/install_check.py
-        timeout-minutes: 15
+        # the hard time limit ends the check even when the step's own limit cannot (a machine cut off from its network)
+        run: sudo timeout -s KILL 540 python3 -u tests/install_check.py
+        timeout-minutes: 12
   windows:
     runs-on: windows-latest   # parsing, limits, dry run, CLI; Npcap sending is tested in the rig
     steps:

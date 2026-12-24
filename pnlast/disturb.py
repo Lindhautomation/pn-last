@@ -18,6 +18,7 @@ import threading
 import time
 from datetime import datetime
 
+import socket
 import struct
 
 from . import VERSION, bpfmap
@@ -37,6 +38,7 @@ class Tc:
         self.simulate = simulate
         self.active: dict[str, list[str]] = {}
         self.calls: list[list[str]] = []
+        self.gap_ports: list[str] = []
 
     def _run(self, *args: str, check: bool = True) -> str:
         self.calls.append(list(args))
@@ -66,26 +68,61 @@ class Tc:
         return {}
 
     def clear(self, dev: str) -> None:
-        self.active.pop(dev, None)
+        """Take the netem disturbance off a port. The frame gap filter stays (see gap_attach)."""
+        if self.active.get(dev) != ["gap"]:
+            self.active.pop(dev, None)
         self._run("qdisc", "del", "dev", dev, "root", check=False)
-        self._run("qdisc", "del", "dev", dev, "clsact", check=False)
 
-    # ---- exact frame gaps: the kernel filter pnlast/bpf/gap.c on the outgoing side of a port
+    # ---- exact frame gaps: the kernel filter pnlast/bpf/gap.c on the outgoing side of a port.
+    # It is put on the bridge ports once, when the program starts, and stays there switched off.
+    # Putting it on while traffic passes can cost one frame (measured on kernel 7.0: one frame lost
+    # in about one start of eight), so a disturbance only writes the filter's table.
     def gap_load(self, dev: str) -> None:
         self._run("qdisc", "replace", "dev", dev, "clsact")
         self._run("filter", "replace", "dev", dev, "egress", "prio", "1", "handle", "1", "bpf", "da", "obj", GAP_OBJ, "sec", "tc")
-        self.active[dev] = ["gap"]
 
-    def gap_set(self, gen: int, n: int) -> None:
-        """New event number: every flow loses its next n frames. n = 0 switches the filter off."""
-        self.gap_gen = (gen, n)
+    def gap_attach(self, devs: list[str]) -> None:
+        """Fresh tables, the filter on these ports, switched off."""
+        self.gap_detach(devs)
+        self.gap_ports = list(devs)
         if self.simulate:
             return
+        for d in devs:
+            self.gap_load(d)
+        self.gap_set(0, 0, [])
+
+    def gap_detach(self, devs: list[str]) -> None:
+        for d in devs:
+            if self.active.get(d) == ["gap"]:
+                self.active.pop(d, None)
+            self._run("qdisc", "del", "dev", d, "clsact", check=False)
+        self.gap_ports = []
+        self.gap_unload()
+
+    def gap_set(self, gen: int, n: int, devs: list[str] | None = None) -> None:
+        """New event number: every flow on these ports loses its next n frames. n = 0 switches the filter off."""
+        devs = list(devs or []) if n else []
+        self.gap_gen = (gen, n)
+        for d in list(self.active):
+            if self.active[d] == ["gap"] and d not in devs:
+                del self.active[d]
+        for d in devs:
+            self.active[d] = ["gap"]
+        if self.simulate:
+            return
+        idx = [socket.if_nametoindex(d) for d in devs[:2]] + [0, 0]
         m = bpfmap.Map("cb_gap_cfg")
         try:
-            m.update(struct.pack("I", 0), struct.pack("II", gen & 0xFFFFFFFF, n))
+            m.update(struct.pack("I", 0), struct.pack("IIII", gen & 0xFFFFFFFF, n, idx[0], idx[1]))
         finally:
             m.close()
+
+    def gap_off(self) -> None:
+        if getattr(self, "gap_ports", None):
+            try:
+                self.gap_set(0, 0, [])
+            except OSError:
+                pass
 
     def gap_stats(self) -> dict:
         if self.simulate:
@@ -115,6 +152,7 @@ class Tc:
             if r.returncode != 0:
                 return False, "cannot create a test port: " + r.stderr.strip()
             self.gap_load(name)
+            self.gap_set(1, 1, [name])
             self.gap_set(0, 0)
             return True, ""
         except (BoxError, OSError, subprocess.SubprocessError) as e:
@@ -157,20 +195,31 @@ class Disturber:
         self.netem_ok, self.netem_problem = self.tc.available()
         self.gap_ok, self.gap_problem = self.tc.gap_available()
         self.clear_all()
+        if self.gap_ok:      # the frame gap filter goes on the two bridge ports now and stays, switched off
+            try:
+                self.tc.gap_attach([box.port_a, box.port_b])
+            except (BoxError, OSError, subprocess.SubprocessError) as e:
+                self.gap_ok, self.gap_problem = False, "the frame gap filter cannot be put on the ports: " + str(e)[-300:]
 
     # ------------------------------------------------------------
     def ports(self, direction: str) -> list[str]:
         a, b = self.box.port_a, self.box.port_b
         return {"both": [a, b], "to_devices": [b], "to_plc": [a]}[direction]
 
-    def clear_all(self) -> None:
-        """Remove every disturbance from both ports. Called at start, stop and exit."""
+    def clear_all(self, final: bool = False) -> None:
+        """Remove every disturbance from both ports. Called at start, stop and exit.
+        `final`: the program ends, so the switched-off frame gap filter is taken off the ports too."""
+        self.tc.gap_off()
         for p in (self.box.port_a, self.box.port_b):
             try:
                 self.tc.clear(p)
             except (BoxError, OSError, subprocess.SubprocessError):
                 pass
-        self.tc.gap_unload()
+        if final or not getattr(self.tc, "gap_ports", None):
+            try:
+                self.tc.gap_detach([self.box.port_a, self.box.port_b])
+            except (BoxError, OSError, subprocess.SubprocessError):
+                pass
         self.clamp.off()
 
     @property
@@ -235,16 +284,14 @@ class Disturber:
                     self.tc.netem(p, ["slot", f"{low:g}us", f"{d['level']:g}us"])
                 stop.wait(d["time_s"])
             elif d["fault"] == "gap":
-                # the filter is loaded switched off, then each event is one new event number
-                self.tc.gap_unload()
-                for p in ports:
-                    self.tc.gap_load(p)
+                # the filter is already on the ports, switched off: each event is one new event number
+                # written to its table, for the ports of the chosen direction
                 gen = int(time.time()) & 0x7FFFFFFF
-                self.tc.gap_set(gen, 0)
+                self.gap_before = self.tc.gap_stats()
                 while not stop.is_set() and time.monotonic() < t_end:
                     t0 = time.monotonic()
                     gen += 1
-                    self.tc.gap_set(gen, int(d["level"]))
+                    self.tc.gap_set(gen, int(d["level"]), ports)
                     self.current["breaks"] += 1
                     log.write("gap_event", number=self.current["breaks"], frames_in_a_row=int(d["level"]))
                     if not d["every_s"]:
@@ -285,14 +332,15 @@ class Disturber:
             log.write("error", message=str(e))
         finally:
             stats = {p: self.tc.stats(p) for p in ports} if d["fault"] in ("drop", "jitter") else {}
-            if d["fault"] == "gap":
-                stats = self.tc.gap_stats()
+            if d["fault"] == "gap":      # counted during this disturbance (the tables live as long as the program)
+                now, was = self.tc.gap_stats(), getattr(self, "gap_before", {})
+                stats = {k: v - was.get(k, 0) for k, v in now.items()}
             self.clear_all()
             log.write("disturb_stop", result=result, reason=stop.reason, counted=stats,
                       **({} if step is None else {"step": step}))
             if own_log:
                 log.close()
-            self.last = {**self.current, "result": result, "reason": stop.reason, "ended": time.time()}
+            self.last = {**self.current, "result": result, "reason": stop.reason, "ended": time.time(), "counted": stats}
             self.current = {}
 
     def request_stop(self, reason: str) -> bool:

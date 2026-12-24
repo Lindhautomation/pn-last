@@ -28,6 +28,9 @@ STEP="start"
 # Everything about this computer that matters for the installation, as text. It changes nothing.
 # Passwords and the access code of the web page are left out.
 wired_ports() {   # the wired ports the box can use: no USB adapter, no port that is a part of another one
+    # On a computer with more than four wired ports, name the four yourself, in the order PLC side,
+    # device side, load, bench receiver:  sudo CHAOSBOX_PORTS="enp1s0 enp2s0 enp3s0 enp4s0" sh install.sh
+    if [ -n "${CHAOSBOX_PORTS:-}" ]; then for n in $CHAOSBOX_PORTS; do echo "$n"; done; return; fi
     for n in $(ls /sys/class/net | grep -E '^(en|eth)' | sort); do
         grep -q '^usb:' "/sys/class/net/$n/device/modalias" 2>/dev/null && continue
         [ -e "/sys/class/net/$n/master" ] && continue
@@ -97,7 +100,10 @@ verdict() {       # the short answer to "can I install?"
     n=$(wired_ports | wc -l)
     w=$(ls /sys/class/net | grep -E '^wl' | head -1 || true)
     echo "=== In short"
-    if [ "$n" -ge 4 ]; then echo "OK         four wired ports found: $(wired_ports | head -4 | tr '\n' ' ')"
+    if [ "$n" -gt 4 ] && [ -z "${CHAOSBOX_PORTS:-}" ]; then
+        echo "ATTENTION  $n wired ports found ($(wired_ports | tr '\n' ' ')), the box uses the first four. If one of the"
+        echo "           others is the right one, name the four yourself (see the top of install.sh)"
+    elif [ "$n" -ge 4 ]; then echo "OK         four wired ports found: $(wired_ports | head -4 | tr '\n' ' ')"
     else echo "ATTENTION  only $n wired ports found, the box needs four"; fi
     if [ -n "$w" ]; then echo "OK         WiFi card found: $w"
     else echo "ATTENTION  no WiFi card found: the page is then reached only through a USB network adapter"; fi
@@ -128,7 +134,8 @@ if [ "$MODE" = check ]; then
 fi
 [ "$MODE" = install ] || { echo "Use: sudo sh install.sh        (install)"; echo "     sudo sh install.sh check  (only look, change nothing)"; exit 1; }
 [ "$(id -u)" = 0 ] || { echo "Run it with sudo: sudo sh install.sh"; exit 1; }
-trap 'c=$?; stty echo 2>/dev/null || true; save_report "$c"; [ "$c" = 0 ] || echo "THE INSTALLATION STOPPED at step: $STEP. Nothing is broken: fix what the text above says and run it again."' EXIT
+# (the name of this variable is used nowhere else in the script: the report must not change it)
+trap 'exit_code_at_end=$?; stty echo 2>/dev/null || true; save_report "$exit_code_at_end"; [ "$exit_code_at_end" = 0 ] || echo "THE INSTALLATION STOPPED at step: $STEP. Nothing is broken: fix what the text above says and run it again."' EXIT
 
 STEP="1 packages"
 echo "1/4 Installing what the program needs ..."

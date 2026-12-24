@@ -10,6 +10,7 @@ traffic or the USB service port. Not part of the unit tests: `sudo python3 tests
 """
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import os
@@ -27,7 +28,34 @@ from pnlast import VERSION  # noqa: E402
 fails = 0
 
 
+def trace(text):
+    """Fault finding on a test machine that stops answering: the last step reached is left on GitHub
+    as a commit status, since the log of a dead machine never arrives."""
+    url, tok = os.environ.get("PROGRESS_URL"), os.environ.get("PROGRESS_TOKEN")
+    if not url or not tok:
+        return
+    import urllib.request
+    body = json.dumps({"state": "pending", "context": os.environ.get("PROGRESS_NAME", "install-progress"),
+                       "description": (time.strftime("%H:%M:%S ") + text)[:139]}).encode()
+    req = urllib.request.Request(url, data=body, method="POST", headers={
+        "Authorization": "Bearer " + tok, "Accept": "application/vnd.github+json", "Content-Type": "application/json"})
+    def send():
+        try:
+            urllib.request.urlopen(req, timeout=5).read()
+        except Exception as e:      # never let the trace itself fail the check
+            print("trace failed:", e, flush=True)
+
+    mode = os.environ.get("TRACE_MODE", "sync")
+    if mode == "async":             # does not slow the check down
+        import threading
+        threading.Thread(target=send, daemon=True).start()
+    elif mode == "sync":
+        send()
+
+
 def ok(cond, text):
+    trace(("OK " if cond else "FAIL ") + text)
+    sys.stdout.flush()
     global fails
     print(("OK   " if cond else "FAIL ") + text, flush=True)
     if not cond:
@@ -77,8 +105,8 @@ class Page:
                 pid = sh("systemctl show -p MainPID --value chaosbox", check=False).strip()
                 if (version is None or st.get("version") == version) and (since_pid is None or pid != since_pid):
                     return st
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError, http.client.HTTPException):
+                pass                # also an answer cut off while the program restarts
             time.sleep(0.5)
         return None
 
@@ -102,6 +130,14 @@ def version_zip(version: str, broken: bool = False) -> bytes:
     return buf.getvalue()
 
 
+def kernel_says(when: str) -> None:
+    """Fail on anything the kernel itself complains about (a fault in the filter would show here first)."""
+    text = sh("dmesg --level=emerg,alert,crit,err,warn 2>/dev/null | tail -40", check=False)
+    bad = [l for l in text.splitlines() if any(w in l for w in ("BUG:", "WARNING:", "lockup", "rcu_", "Call Trace", "Oops", "general protection"))
+           and "Speculative Return Stack Overflow" not in l]
+    ok(not bad, f"the kernel has no complaint {when}" + ("" if not bad else ": " + " | ".join(bad)[:600]))
+
+
 def main() -> int:
     if os.geteuid() != 0:
         raise SystemExit("run as root")
@@ -115,16 +151,30 @@ def main() -> int:
     rep = os.path.join(HERE, "chaosbox-report.txt")
     r = subprocess.run(["sh", os.path.join(HERE, "install.sh"), "check"], capture_output=True, text=True)
     print(r.stdout[-3000:], r.stderr[-1000:])
-    ok(r.returncode == 0 and "four wired ports found: enp1s0 enp2s0 enp3s0 enp4s0" in r.stdout, "the check finds the four ports")
+    env = dict(os.environ)
+    import re
+    m = re.search(r"wired ports found[:( ]+([^)\n]*)", r.stdout)
+    found = m.group(1).split() if m else []
+    ok(r.returncode == 0 and len(found) >= 4, "the check lists the wired ports: " + " ".join(found))
+    if len(found) > 4:
+        ok("ATTENTION" in r.stdout.split("wired ports found")[0].splitlines()[-1], "it warns when there are more than four (the test machine has its own)")
+    if found[:4] == ["enp1s0", "enp2s0", "enp3s0", "enp4s0"]:
+        ok(True, "the first four are the test ports, so the installer picks by itself")
+    else:
+        # Some test machines have a port of their own that sorts between the test ports. The installer would
+        # take it as a box port and cut the machine off (seen on Ubuntu 24.04, 24 Dec 2026): name the four.
+        env["CHAOSBOX_PORTS"] = "enp1s0 enp2s0 enp3s0 enp4s0"
+        r = subprocess.run(["sh", os.path.join(HERE, "install.sh"), "check"], capture_output=True, text=True, env=env)
+        ok("four wired ports found: enp1s0 enp2s0 enp3s0 enp4s0" in r.stdout, "with the four ports named, the check takes those")
     ok("Nothing was changed" in r.stdout and not os.path.exists("/etc/chaosbox.conf")
        and not os.path.exists("/etc/systemd/system/chaosbox.service"), "the check changes nothing")
     ok(os.path.isfile(rep) and "Network ports" in open(rep).read(), "the check saves its report beside the script")
     r = subprocess.run(["sh", os.path.join(HERE, "install.sh"), "something"], capture_output=True, text=True)
     ok(r.returncode != 0 and not os.path.exists("/etc/chaosbox.conf"), "an unknown word installs nothing")
 
-    r = subprocess.run(["sh", os.path.join(HERE, "install.sh")], capture_output=True, text=True)
+    r = subprocess.run(["sh", os.path.join(HERE, "install.sh")], capture_output=True, text=True, env=env)
     print(r.stdout[-3000:], r.stderr[-3000:])
-    if not ok(r.returncode == 0, "install.sh ran to its end"):
+    if not ok(r.returncode == 0 and "STOPPED" not in r.stdout, "install.sh ran to its end and does not say that it stopped"):
         print(sh("journalctl -u chaosbox -n 60 --no-pager", check=False))
         return 1
     ok("READY" in r.stdout and "192.168.77.1" in r.stdout, "it prints the addresses of the page, the service port too")
@@ -137,7 +187,7 @@ def main() -> int:
     ok("Step reached: ready" in text and "service: active" in text, "the installation saves its report too")
     ok(c["TOKEN"] not in text, "the access code is not in the report")
     ok([c[k] for k in ("PORT_PLC", "PORT_DEVICES", "PORT_LOAD", "PORT_TEST_RECV")] == ["enp1s0", "enp2s0", "enp3s0", "enp4s0"],
-       "the four ports got their roles in order, the runner's own port was left alone")
+       "the four ports got their roles in order, the test machine's own port was left alone")
 
     with open("/etc/systemd/network/05-chaosbox-ports.network") as f:
         ok("Name=enp1s0 enp2s0 enp3s0 enp4s0" in f.read(), "the system is told to leave the four ports alone")
@@ -178,6 +228,29 @@ def main() -> int:
                 break
             time.sleep(0.5)
         ok(bool(res and res.get("ok")), f"first-day test {test}: {json.dumps(res.get('detail') if res else None)[:300]}")
+
+    # the frame gap test ten more times: every gap that lies wholly inside the run is exactly 3 frames,
+    # and nothing is lost that the filter did not delete
+    for n in range(int(os.environ.get("CHAOSBOX_GAP_ROUNDS", "10"))):
+        time.sleep(float(os.environ.get("ROUND_PAUSE", "0")))
+        kernel_says(f"before frame gap round {n + 2}")
+        trace(f"round {n + 2}: asking for the gap test")
+        page.call("/api/firsttest", {"test": "gap", "bench_confirmed": True})
+        trace(f"round {n + 2}: asked, now waiting")
+        t, res = time.time(), None
+        while time.time() - t < 90:
+            v = page.call("/api/box")["first_tests"]
+            res = next(x for x in v["tests"] if x["id"] == "gap")
+            if not v["running"] and res.get("utc") and res.get("utc") != locals().get("last_utc"):
+                break
+            trace(f"round {n + 2}: running={v['running']} after {time.time() - t:.1f} s, disturbance={json.dumps(page.call('/api/status').get('disturbance', {}))[:60]}")
+            time.sleep(0.5)
+        last_utc = res.get("utc")
+        d = res.get("detail") or {}
+        ok(bool(res.get("ok")) and d.get("filter_deleted") == d.get("lost") and d.get("cut_by_end") == 0 and d.get("gap_lengths") == [3],
+           f"frame gaps, round {n + 2}: gaps at {d.get('gap_at')}, lost {d.get('lost')}, filter deleted {d.get('filter_deleted')}, cut by end {d.get('cut_by_end')}")
+
+    kernel_says("after the frame gap rounds")
 
     # restart from the page
     p0 = pid()
@@ -243,7 +316,30 @@ def main() -> int:
     time.sleep(1)
     ok(bool(page.up()), "the program is started again by the system")
     q = sh("tc qdisc show dev enp1s0") + sh("tc qdisc show dev enp2s0")
-    ok("netem" not in q and "clsact" not in q, "nothing of the disturbance is left on the ports")
+    ok("netem" not in q, "nothing of the disturbance is left on the ports")
+    ok(q.count("clsact") == 2, "the frame gap filter is back on both ports (it stays there, switched off)")
+
+    def first_test(name):
+        page.call("/api/firsttest", {"test": name, "bench_confirmed": True})
+        t = time.time()
+        while time.time() - t < 60:
+            v = page.call("/api/box")["first_tests"]
+            if not v["running"]:
+                return next(x for x in v["tests"] if x["id"] == name)
+            time.sleep(0.5)
+        return {}
+
+    # the same with frame gaps: killed in the middle, the new program must not go on deleting frames
+    r = page.call("/api/disturb", {"fault": "gap", "level": 3, "every_s": 1, "time_s": 300})
+    ok(r.get("ok"), "a frame gap disturbance started: " + json.dumps(r)[:200])
+    time.sleep(1.5)
+    sh("systemctl kill -s KILL chaosbox")
+    time.sleep(1)
+    ok(bool(page.up()), "the program is started again by the system")
+    res = first_test("transparent")
+    ok(bool(res.get("ok")), "after that nothing is deleted: " + json.dumps(res.get("detail"))[:200])
+    res = first_test("gap")
+    ok(bool(res.get("ok")), "and frame gaps still work: " + json.dumps((res.get("detail") or {}).get("gap_at")))
     sh("systemctl stop chaosbox")
     ok("cbbr0" in sh("ip -br link show master cbbr0", check=False) or "enp1s0" in sh("ip -br link show master cbbr0", check=False),
        "with the program stopped the bridge stays up, so traffic keeps passing")
@@ -251,8 +347,8 @@ def main() -> int:
     ok("netem" not in q and "clsact" not in q, "and the ports are clean")
 
     # the installer can be run again at any time (to set up the WiFi later): same settings, page back
-    r = subprocess.run(["sh", os.path.join(HERE, "install.sh")], capture_output=True, text=True)
-    ok(r.returncode == 0 and "READY" in r.stdout, "install.sh can be run a second time: " + r.stdout[-300:])
+    r = subprocess.run(["sh", os.path.join(HERE, "install.sh")], capture_output=True, text=True, env=env)
+    ok(r.returncode == 0 and "READY" in r.stdout and "STOPPED" not in r.stdout, "install.sh can be run a second time: " + r.stdout[-300:])
     ok(conf()["TOKEN"] == c["TOKEN"], "the access code and the settings are kept")
     ok(bool(page.up()), "and the page answers again")
     q = sh("tc qdisc show dev enp1s0") + sh("tc qdisc show dev enp2s0")
