@@ -80,6 +80,11 @@ report() {
         sed 's/password:.*/password: (removed)/; s/^/    /' "$f" 2>/dev/null || true
     done
     command -v networkctl >/dev/null && networkctl list --no-pager 2>/dev/null || true
+    echo "NetworkManager: $(systemctl is-active NetworkManager 2>/dev/null || true)   systemd-networkd: $(systemctl is-active systemd-networkd 2>/dev/null || true)"
+    command -v nmcli >/dev/null 2>&1 && nmcli -t -f DEVICE,TYPE,STATE device 2>/dev/null || true
+    for f in /etc/NetworkManager/conf.d/*.conf; do [ -f "$f" ] && { echo "$f:"; sed 's/^/    /' "$f"; }; done
+    echo "firewall: $(ufw status 2>/dev/null | head -1 || echo "no ufw")"
+    echo "sleep: $(systemctl is-enabled sleep.target 2>/dev/null || true)   screen login: $(systemctl is-active display-manager 2>/dev/null || true)"
     echo
     echo "--- What the program needs"
     echo "python3: $(python3 --version 2>&1 || true)"
@@ -112,6 +117,10 @@ verdict() {       # the short answer to "can I install?"
     if ping -c 1 -W 3 archive.ubuntu.com >/dev/null 2>&1; then echo "OK         internet works"
     elif have_all; then echo "OK         no internet, but everything the program needs is already installed"
     else echo "ATTENTION  no internet: put a cable from the router into a network socket and wait a minute"; fi
+    if systemctl is-active --quiet NetworkManager 2>/dev/null; then
+        echo "NOTE       this Ubuntu runs its network with NetworkManager (desktop version). The installation handles"
+        echo "           that, but it is tested on test machines only without it: send the report file after the installation"
+    fi
     case "$(sed -n 's/^VERSION_ID=//p' /etc/os-release 2>/dev/null | tr -d '"')" in
         22.04|24.04) echo "OK         $(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | tr -d '"') (the installation is tested on it)";;
         *) echo "ATTENTION  $(sed -n 's/^PRETTY_NAME=//p' /etc/os-release | tr -d '"'): the installation is tested on Ubuntu 22.04 and 24.04 only";;
@@ -267,6 +276,21 @@ EmitRouter=no
 NETEOF
 systemctl enable --now systemd-networkd >/dev/null 2>&1 || echo "Note: systemd-networkd could not be started, so the service port has no address yet."
 networkctl reload 2>/dev/null || true
+# The box must never go to sleep: a sleeping box breaks the PROFINET link through it. (The desktop version of
+# Ubuntu goes to sleep by itself after 20 minutes at the login screen.)
+systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null 2>&1 || true
+# Where NetworkManager runs the network (desktop version), starting systemd-networkd for the service port must
+# not make every start of the computer wait two minutes for a network that systemd-networkd does not have.
+if systemctl is-active --quiet NetworkManager 2>/dev/null; then
+    systemctl disable --now systemd-networkd-wait-online.service >/dev/null 2>&1 || true
+    systemctl mask systemd-networkd-wait-online.service >/dev/null 2>&1 || true
+fi
+# A firewall that is switched on (it is off on Ubuntu as delivered) must let the web page and the service port through.
+if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q '^Status: active'; then
+    ufw allow "$PORT/tcp" >/dev/null 2>&1 || true
+    ufw allow 67/udp >/dev/null 2>&1 || true
+    echo "The firewall of this computer is on: the web page (port $PORT) and the service port are let through."
+fi
 for p in "$PORT_PLC" "$PORT_DEVICES" "$PORT_LOAD" "$PORT_TEST_RECV"; do
     [ -d "/sys/class/net/$p" ] || { echo "Port '$p' in $CONF does not exist."; exit 1; }
 done
@@ -313,6 +337,19 @@ if [ -d "$N" ]; then
         networkctl reload 2>/dev/null || true
     else
         rm -f "$N/05-chaosbox-ports.network.new"
+    fi
+fi
+# The same for NetworkManager, which manages the network on the desktop version of Ubuntu: it must leave the
+# four ports, the bridge and the service port (a USB network adapter, handled by systemd-networkd) alone.
+M=${CHAOSBOX_NMDIR:-/etc/NetworkManager/conf.d}
+if [ -d "$M" ]; then
+    printf '# written by the Chaos Box at every start\n[keyfile]\nunmanaged-devices=interface-name:%s;interface-name:%s;interface-name:%s;interface-name:%s;interface-name:cbbr0;interface-name:enx*;interface-name:en*u*\n' \
+        "$PORT_PLC" "$PORT_DEVICES" "$PORT_LOAD" "$PORT_TEST_RECV" > "$M/10-chaosbox.conf.new"
+    if ! cmp -s "$M/10-chaosbox.conf.new" "$M/10-chaosbox.conf"; then
+        mv "$M/10-chaosbox.conf.new" "$M/10-chaosbox.conf"
+        nmcli general reload 2>/dev/null || true
+    else
+        rm -f "$M/10-chaosbox.conf.new"
     fi
 fi
 for p in "$PORT_PLC" "$PORT_DEVICES" "$PORT_LOAD" "$PORT_TEST_RECV"; do

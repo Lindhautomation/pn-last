@@ -1,0 +1,30 @@
+# Chaos Box scenario 14: single frame gaps at the analyzer's limit of 10 gaps per hour (Profinet-analys 0.2.81:
+# any gap = yellow, 10 gaps or more in the last hour = red).
+# The analyzer counts the real gaps of the last 60 minutes (the INspektor's minute counters added up), it does
+# not scale a rate. So red needs 10 real gaps: 120 per hour is one gap every 30 s, and the tenth comes after
+# 4.5 minutes. Expected (dry run against the analyzer's simulated network 26 Dec 2026, the first rig run
+# decides): yellow from the first gap, red at the tenth, about 5 minutes into the step.
+# Run it on a link that has had NO gaps for an hour (not right after script 10), from the web page of the box
+# (tab Scenarier). The box must sit in the link under test and its placement must be confirmed. Needs no flags.
+# The values (120 per hour for 6 minutes) are Claude's proposal for Mattias.
+# Answer key: NOT set yet (added with Mattias after the first rig run).
+name = "Storning: ramluckor per timme (grans 10 per timme)"
+network = "rigg"
+
+[[step]]
+name = "fore (ostord)"
+# Where the box must sit: a = neighbour towards the PLC, b = towards the devices. In the rig the
+# link PROmesh P2 to et200s P1 (addresses as Claude reads the rig notes: correct them if wrong).
+place = { a = "192.168.1.1", b = "192.168.1.5" }
+module = "pause"
+hold_s = 60
+
+[[step]]
+name = "1 ramlucka var 30:e sekund i 6 min, 12 luckor (analysator: gul, rod vid den tionde)"
+hold_s = 360
+disturb = { fault = "gap", level = 1, per_hour = 120 }
+
+[[step]]
+name = "efter"
+module = "pause"
+hold_s = 120

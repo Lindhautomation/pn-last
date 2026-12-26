@@ -9,6 +9,8 @@
 # limit of 5 %. Whether that is enough for red on the rig is what the run shows.
 # Needs --allow-high (on the web page: the box "allow high"): ARP above 1000 per second, steps longer than 60 s.
 # Answer key: NOT set yet. The expect lines are added together with Mattias after the first rig run.
+# Note (26 Dec 2026, from the analyzer side, not verified): the ARP frames carry the box's own MAC address, so the
+# analyzer may also report the box as a new unknown device. That is then right, and belongs in the answer key.
 name = "Storm (ARP): upp till rott och ner till strax over gult"
 network = "rigg"
 reference_link_mbit = 100
