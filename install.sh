@@ -116,7 +116,10 @@ verdict() {       # the short answer to "can I install?"
     else echo "NOTE       no USB network adapter plugged in (needed only without WiFi)"; fi
     if ping -c 1 -W 3 archive.ubuntu.com >/dev/null 2>&1; then echo "OK         internet works"
     elif have_all; then echo "OK         no internet, but everything the program needs is already installed"
-    else echo "ATTENTION  no internet: put a cable from the router into a network socket and wait a minute"; fi
+    elif [ -n "$w" ] && { command -v wpa_supplicant >/dev/null 2>&1 || systemctl is-active --quiet NetworkManager 2>/dev/null; }; then
+        echo "NOTE       no internet yet: the installation asks for your WiFi first and fetches what it needs over it"
+    else echo "ATTENTION  no internet, and the WiFi cannot be set up before the installation has fetched its program:"
+         echo "           this one time use a cable from a router, or a phone on a USB cable with USB tethering switched on"; fi
     if systemctl is-active --quiet NetworkManager 2>/dev/null; then
         echo "NOTE       this Ubuntu runs its network with NetworkManager (desktop version). The installation handles"
         echo "           that, but it is tested on test machines only without it: send the report file after the installation"
@@ -146,21 +149,13 @@ fi
 # (the name of this variable is used nowhere else in the script: the report must not change it)
 trap 'exit_code_at_end=$?; stty echo 2>/dev/null || true; save_report "$exit_code_at_end"; [ "$exit_code_at_end" = 0 ] || echo "THE INSTALLATION STOPPED at step: $STEP. Nothing is broken: fix what the text above says and run it again."' EXIT
 
-STEP="1 packages"
-echo "1/4 Installing what the program needs ..."
-if ! { apt-get update -q && apt-get install -y -q python3 python3-tomli iproute2 ethtool avahi-daemon wpasupplicant openssh-client "linux-modules-extra-$(uname -r)"; }; then
-    if have_all; then
-        echo "No new packages could be fetched (no internet?), but everything the program needs is already here. Going on."
-    else
-        echo "The installation of packages failed. Does the computer have internet? Put a cable from the home router"
-        echo "into one of its network sockets, wait a minute and run this script again."; exit 1
-    fi
-fi
-
+# WiFi comes FIRST (since 0.3.11): where the only internet is the WiFi (Mattias 26 Dec 2026), the packages below
+# are fetched over it. No cable to a router is needed then.
 # WiFi for the control link. Asked at the keyboard of the box, and asked again as long as the WiFi has no
 # address (wrong name or password), also when the script is run a second time. Without WiFi the box is reached
 # through the service port (a USB network adapter, see below). WIFI_NAME / WIFI_PASSWORD can also be given beforehand.
 STEP="1 WiFi"
+echo "1/4 WiFi ..."
 WLAN=$(ls /sys/class/net | grep -E '^wl' | head -1 || true)
 NETPLAN_WIFI=/etc/netplan/60-chaosbox-wifi.yaml
 esc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
@@ -189,6 +184,12 @@ WIFIEOF
     echo "(both must be typed exactly, with capital and small letters)."
     return 1
 }
+if [ -n "$WLAN" ] && ! has_addr "$WLAN" && ! command -v wpa_supplicant >/dev/null 2>&1 \
+        && ! systemctl is-active --quiet NetworkManager 2>/dev/null; then
+    echo "This computer has a WiFi card ($WLAN) but not yet the program that runs it (wpa_supplicant). It is fetched"
+    echo "from the internet, so this one time the computer needs internet another way: a cable to a router, or a"
+    echo "phone on a USB cable with USB tethering (internet sharing) switched on."
+fi
 if [ -z "$WLAN" ]; then
     echo "No WiFi card was found in this computer. The box is reached through the service port."
 elif [ -n "${WIFI_NAME:-}" ]; then
@@ -210,6 +211,30 @@ elif [ -t 0 ]; then
         echo "Try again (attempt $tries of 3)."
     done
 fi
+# A phone on a USB cable with USB tethering switched on is a way to the internet too: ask it for an address when
+# there is no internet yet (the desktop version of Ubuntu does this by itself).
+if ! ping -c 1 -W 3 archive.ubuntu.com >/dev/null 2>&1; then
+    for u in $(usb_ports); do
+        has_addr "$u" && continue
+        ip link set "$u" up 2>/dev/null || true
+        if command -v dhclient >/dev/null 2>&1; then timeout 25 dhclient -1 "$u" >/dev/null 2>&1 || true
+        elif command -v dhcpcd >/dev/null 2>&1; then timeout 25 dhcpcd -1 -4 "$u" >/dev/null 2>&1 || true
+        elif command -v udhcpc >/dev/null 2>&1; then timeout 25 udhcpc -n -q -i "$u" >/dev/null 2>&1 || true; fi
+    done
+fi
+STEP="1 packages"
+echo "Installing what the program needs ..."
+if ! { apt-get update -q && apt-get install -y -q python3 python3-tomli iproute2 ethtool avahi-daemon wpasupplicant openssh-client "linux-modules-extra-$(uname -r)"; }; then
+    if have_all; then
+        echo "No new packages could be fetched (no internet?), but everything the program needs is already here. Going on."
+    else
+        echo "The installation of packages failed: the computer has no internet. Three ways to give it internet:"
+        echo "  - run this script again and type the WiFi name and password exactly (it asks again while the WiFi is not connected)"
+        echo "  - a phone on a USB cable with USB tethering (internet sharing) switched on, then run this script again"
+        echo "  - a cable from a router into one of the network sockets, wait a minute, then run this script again"; exit 1
+    fi
+fi
+
 # Without WiFi and without a USB network adapter nothing reaches the web page once the four sockets are taken.
 if [ -t 0 ] && [ -z "$(usb_ports)" ] && { [ -z "$WLAN" ] || ! has_addr "$WLAN"; }; then
     echo

@@ -63,6 +63,11 @@ diagnosis rules of Profinet-analys. Besides the net load, `pnlast serve --bridge
   own ssh-keygen before anything in the zip is opened. The key in the box can be changed or removed only on the
   service port. Without a key the box takes unsigned versions as before and says so. Going back to the version
   before needs no signature. Not covered: the first installation from the USB stick (install.sh) is not checked.
+  The installer sets up the WiFi FIRST and fetches its packages over it, so no cable to a router is needed where
+  the only internet is the WiFi (Mattias 26 Dec 2026). If the computer has a WiFi card but not yet the program
+  that runs it, the installer and `install.sh check` say so: then a cable or a phone with USB tethering is needed
+  this one time (the installer asks a tethering phone for an address by itself). Not proven on a test machine:
+  they have no WiFi card.
 - from 0.3.5: **service port** (Mattias 22 Dec 2026). Any USB network adapter plugged into the box gets the fixed
   address 192.168.77.1 and hands the laptop on its cable an address by itself. `http://192.168.77.1:8470/` there
   opens the page with its access code, so no WiFi is needed and a lost address is no problem. Nothing is routed
