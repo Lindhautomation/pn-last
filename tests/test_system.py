@@ -175,7 +175,6 @@ class Sys(unittest.TestCase):
         # a program started by hand has no versions folder
         self.assertFalse(System(os.path.join(self.tmp.name, "s3"), simulate=True).update_view()["available"])
 
-    @unittest.skipUnless(sys.platform.startswith("linux") and os.path.exists("/usr/bin/python3"), "start.sh is for the box")
     @unittest.skipUnless(shutil.which("ssh-keygen"), "ssh-keygen is not on this machine")
     def test_signed_versions(self):
         """With a key in the box only a zip with a right signature is taken (Mattias 26 Dec 2026)."""
@@ -221,6 +220,7 @@ class Sys(unittest.TestCase):
         self.sys.signing_set_key("", on_service_port=True)
         self.assertFalse(self.sys.update_view()["signing"]["key_set"])
 
+    @unittest.skipUnless(sys.platform.startswith("linux") and os.path.exists("/usr/bin/python3"), "start.sh is for the box")
     def test_start_script_takes_a_bad_version_back(self):
         """start.sh from install.sh: a new version that fails to start twice gives way to the one before."""
         text = open(os.path.join(HERE, "install.sh"), encoding="utf-8").read()
