@@ -147,6 +147,26 @@ def main() -> int:
     for p in ("enp1s0", "enp2s0", "enp3s0", "enp4s0"):
         sh(f"ip link set {p} up")
 
+    # WITH_NM=1: the machine runs NetworkManager, as the desktop version of Ubuntu does, and NetworkManager is told
+    # to manage the four test ports (it leaves virtual ports alone otherwise). The machine's own port is kept out of it.
+    nm_managed = False
+    if os.environ.get("WITH_NM"):
+        os.makedirs("/etc/NetworkManager/conf.d", exist_ok=True)
+        with open("/etc/NetworkManager/conf.d/00-test-machine.conf", "w") as f:
+            f.write("[keyfile]\nunmanaged-devices=interface-name:eth0;interface-name:docker0\n\n"
+                    "[device-test-ports]\nmatch-device=interface-name:enp?s0\nmanaged=1\n")
+        trace("installing NetworkManager")
+        sh("DEBIAN_FRONTEND=noninteractive apt-get install -y -q network-manager >/dev/null 2>&1", check=False)
+        sh("systemctl start NetworkManager", check=False)
+        time.sleep(8)
+        before = sh("nmcli -t -f DEVICE,STATE device", check=False)
+        print("NetworkManager before the installation:\n" + before)
+        ok(sh("systemctl is-active NetworkManager", check=False).strip() == "active", "NetworkManager runs on the test machine")
+        nm_managed = any(l.startswith("enp1s0:") and "unmanaged" not in l for l in before.splitlines())
+        print("NetworkManager manages the test ports before the installation:", nm_managed)
+    else:
+        os.makedirs("/etc/NetworkManager/conf.d", exist_ok=True)      # only the folder: the start script then writes its file
+
     # the look-only check first: it answers and changes nothing
     rep = os.path.join(HERE, "chaosbox-report.txt")
     r = subprocess.run(["sh", os.path.join(HERE, "install.sh"), "check"], capture_output=True, text=True)
@@ -191,6 +211,27 @@ def main() -> int:
 
     with open("/etc/systemd/network/05-chaosbox-ports.network") as f:
         ok("Name=enp1s0 enp2s0 enp3s0 enp4s0" in f.read(), "the system is told to leave the four ports alone")
+    with open("/etc/NetworkManager/conf.d/10-chaosbox.conf") as f:
+        t = f.read()
+    ok(all(f"interface-name:{p};" in t for p in ("enp1s0", "enp2s0", "enp3s0", "enp4s0", "cbbr0")) and "interface-name:enx*" in t,
+       "NetworkManager is told the same, and to leave the bridge and the service port alone")
+    ok(sh("systemctl is-enabled sleep.target", check=False).strip() == "masked"
+       and sh("systemctl is-enabled suspend.target", check=False).strip() == "masked", "the computer can no longer go to sleep")
+    if os.environ.get("WITH_NM"):
+        ok("NOTE       this Ubuntu runs its network with NetworkManager" in text, "the report says that NetworkManager runs the network")
+        ok(sh("systemctl is-enabled systemd-networkd-wait-online.service", check=False).strip() == "masked",
+           "the start of the computer does not wait for a network of systemd-networkd")
+        time.sleep(3)
+        after = sh("nmcli -t -f DEVICE,STATE device", check=False)
+        print("NetworkManager after the installation:\n" + after)
+        st = {l.split(":")[0]: l.split(":")[1] for l in after.splitlines() if ":" in l}
+        if nm_managed:
+            ok(all(st.get(p) == "unmanaged" for p in ("enp1s0", "enp2s0", "enp3s0", "enp4s0", "cbbr0")),
+               "NetworkManager managed the four ports before and leaves them and the bridge alone now")
+        else:
+            print("NOT PROVEN: NetworkManager did not manage the virtual test ports before the installation either")
+        ok(not any(has for has in [sh(f"ip -4 -o addr show dev {p}", check=False).strip() for p in ("enp1s0", "enp2s0", "enp3s0", "enp4s0", "cbbr0")]),
+           "none of the ports and not the bridge has an address")
     time.sleep(2)
     lst = sh("networkctl list --no-pager", check=False)
     print(lst)

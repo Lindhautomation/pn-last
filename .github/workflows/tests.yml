@@ -33,12 +33,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-22.04, ubuntu-24.04]   # which of the two the real computer carries is not known yet
+        nm: ["", "1"]                      # nor whether it is the server or the desktop version (NetworkManager)
     runs-on: ${{ matrix.os }}   # install.sh for real: service, restart, ports, new version, fallback (tests/install_check.py)
     steps:
       - uses: actions/checkout@v4
       - name: Install the Chaos Box on this machine and use it through its web page
         # the hard time limit ends the check even when the step's own limit cannot (a machine cut off from its network)
-        run: sudo timeout -s KILL 540 python3 -u tests/install_check.py
+        run: sudo WITH_NM=${{ matrix.nm }} timeout -s KILL 540 python3 -u tests/install_check.py
         timeout-minutes: 12
   windows:
     runs-on: windows-latest   # parsing, limits, dry run, CLI; Npcap sending is tested in the rig

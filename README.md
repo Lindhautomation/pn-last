@@ -44,6 +44,10 @@ diagnosis rules of Profinet-analys. Besides the net load, `pnlast serve --bridge
   FIXED: the access code that the installer makes could begin with "-" (about 1 install of 64), and then the
   program never started ("argument --token: expected one argument"). The code is now made of 0-9 and a-f only,
   and one that begins with "-" works too.
+- from 0.3.10: the installer also handles the desktop version of Ubuntu (NetworkManager is told to leave the four
+  ports, the bridge and the service port alone, at every start of the program), the computer can no longer go to
+  sleep (sleep, suspend and hibernate are masked), and a firewall that is on lets the web page and the service
+  port through. The install check also runs on machines with NetworkManager.
 - from 0.3.5: **service port** (Mattias 22 Dec 2026). Any USB network adapter plugged into the box gets the fixed
   address 192.168.77.1 and hands the laptop on its cable an address by itself. `http://192.168.77.1:8470/` there
   opens the page with its access code, so no WiFi is needed and a lost address is no problem. Nothing is routed
