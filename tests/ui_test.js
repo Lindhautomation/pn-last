@@ -127,6 +127,33 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
     await page.locator('#scenTable tr.click', { hasText: '02-dcp' }).click();
     await page.waitForFunction(() => document.querySelector('#plan').textContent.includes('OK: within'));
     ok((await page.inputValue('#scenText')).includes('dcp_identify'), 'scenario text loaded');
+    // your own scripts: save an edited copy, see it in the list, a broken one is refused, delete it again
+    await page.fill('#scenText', (await page.inputValue('#scenText')).replace(/^name = .*$/m, 'name = "My own DCP test"'));
+    await page.click('#scenSave');
+    await page.waitForFunction(() => document.querySelector('#scenMsg').textContent.includes('Type a name'));
+    await page.fill('#scenSaveName', '20-my-test');
+    await page.click('#scenSave');
+    await page.waitForFunction(() => document.querySelector('#scenMsg').textContent.includes('Saved as 20-my-test.toml'));
+    ok((await text('#scenTable')).includes('My own DCP test') && (await text('#scenTable')).includes('your own'), 'a script is saved on the box from the page and listed as your own');
+    ok(await page.locator('#scenDelete').isVisible() && (await text('#scenName')) === '20-my-test.toml', 'the saved script is the one that is open');
+    await page.fill('#scenText', 'this is [not a script');
+    await page.click('#scenSave');
+    await page.waitForFunction(() => document.querySelector('#scenMsg').textContent.includes('Not saved'));
+    ok((await text('#scenMsg')).includes('cannot be read'), 'a script that cannot be read is not saved: ' + await text('#scenMsg'));
+    await page.setInputFiles('#scenFile', { name: 'Uploaded Test.toml', mimeType: 'text/plain',
+      buffer: Buffer.from('name = "Uploaded"\nnetwork = "rigg"\n[[step]]\nname = "p"\nmodule = "pause"\nhold_s = 5\n') });
+    await page.waitForFunction(() => document.querySelector('#scenUpMsg').textContent.includes('Saved as uploaded-test.toml'));
+    ok((await text('#scenTable')).includes('Uploaded'), 'a script file is uploaded from the computer');
+    const [sdl] = await Promise.all([page.waitForEvent('download'), page.click('#scenDownload')]);
+    ok(sdl.suggestedFilename() === 'uploaded-test.toml', 'and downloaded again: ' + sdl.suggestedFilename());
+    page.once('dialog', d => d.accept());
+    await page.click('#scenDelete');
+    await page.waitForFunction(() => document.querySelector('#scenUpMsg').textContent.includes('Deleted uploaded-test.toml'));
+    await page.locator('#scenTable tr.click', { hasText: '20-my-test' }).click();
+    page.once('dialog', d => d.accept());
+    await page.click('#scenDelete');
+    await page.waitForFunction(() => document.querySelector('#scenUpMsg').textContent.includes('Deleted 20-my-test.toml'));
+    ok(!(await text('#scenTable')).includes('your own') && !(await page.locator('#scenDelete').isVisible()), 'own scripts are deleted, the ones of the program cannot be');
     // ARP scenario needs --allow-high
     await page.locator('#scenTable tr.click', { hasText: '03-broadcast' }).click();
     await page.waitForFunction(() => document.querySelector('#plan').textContent.includes('Will not run'));

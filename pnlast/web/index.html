@@ -154,8 +154,19 @@
     <h2>Scenarios</h2>
     <table id="scenTable"></table>
     <div id="scenEdit" style="display:none; margin-top:10px">
-      <div class="row"><b id="scenName"></b><span class="muted">(you can edit before running; the file is not changed)</span></div>
+      <div class="row"><b id="scenName"></b><span class="muted">(you can edit before running; nothing is changed on the box until you press Save)</span></div>
       <textarea id="scenText" spellcheck="false"></textarea>
+      <div class="row" style="margin-top:8px">
+        <label>Save on the box as <input id="scenSaveName" size="26" placeholder="20-my-test"></label>
+        <button id="scenSave">Save</button>
+        <button id="scenDownload">Download to this computer</button>
+        <button id="scenDelete" style="display:none">Delete this script</button>
+      </div>
+      <div id="scenMsg" class="msg"></div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label>Upload a script file (.toml) from this computer <input type="file" id="scenFile" accept=".toml,text/plain"></label>
+      <span id="scenUpMsg" class="msg"></span>
     </div>
   </section>
 
@@ -320,7 +331,7 @@ async function loadScenarios() {
       (!s.ok && s.ok_with_disruptive ? `<span class="tag warn">OK with --allow-disruptive</span>` : "") +
       (!s.ok && !s.ok_with_high && !s.ok_with_disruptive && s.ok_with_both ? `<span class="tag warn">needs both flags</span>` : "") +
       (!s.ok_with_both ? `<span class="tag bad">breaks limits</span>` : "");
-    return `<tr class="click" data-name="${esc(s.name)}"><td>${esc(s.title || s.name)}<div class="muted">${esc(s.name)}</div></td>
+    return `<tr class="click" data-name="${esc(s.name)}" data-own="${s.own ? 1 : ""}"><td>${esc(s.title || s.name)}<div class="muted">${esc(s.name)}${s.own ? ` <span class="tag">your own</span>` : ""}</div></td>
       <td>${s.steps ?? ""}</td><td>${s.duration_s != null ? Math.round(s.duration_s / 60 * 10) / 10 + " min" : ""}</td><td>${tags}${s.error ? `<div class="err">${esc(s.error)}</div>` : ""}</td></tr>`;
   });
   $("scenTable").innerHTML = `<tr><th>Scenario</th><th>Steps</th><th>Time</th><th></th></tr>` + rows.join("");
@@ -337,8 +348,50 @@ async function pickScenario(name, tr) {
   selected = name; mode = "scenario";
   $("scenEdit").style.display = ""; $("scenName").textContent = name; $("scenText").value = j.text || "";
   $("runWhat").textContent = "scenario " + name;
+  // a script of your own is saved under its own name; one that comes with the program is saved as a copy
+  $("scenSaveName").value = tr.dataset.own ? name.replace(/\.toml$/, "") : "";
+  $("scenDelete").style.display = tr.dataset.own ? "" : "none";
+  $("scenMsg").textContent = "";
   validate();
 }
+
+// Your own scripts: saved on the box (they survive a new version of the program), downloaded and uploaded as files.
+async function saveScript(name, text, msg) {
+  const j = await api("/api/scenarios/save", { name, text });
+  if (!j.ok) { $(msg).innerHTML = `<span class="err">Not saved: ${esc(j.error || "no answer")}</span>`; return null; }
+  $(msg).textContent = (j.new ? "Saved as " : "Saved again as ") + j.name +
+    (j.limits && j.limits.length ? ". It breaks limits as it stands, so it will not start: " + j.limits.join("; ") : ".");
+  await loadScenarios();
+  const tr = [...$("scenTable").querySelectorAll("tr.click")].find(r => r.dataset.name === j.name);
+  if (tr) { const m = $(msg).textContent; await pickScenario(j.name, tr); $(msg).textContent = m; }
+  return j;
+}
+$("scenSave").onclick = () => {
+  const n = $("scenSaveName").value.trim();
+  if (!n) { $("scenMsg").innerHTML = `<span class="err">Type a name for your script first, for example 20-my-test.</span>`; return; }
+  saveScript(n, $("scenText").value, "scenMsg");
+};
+$("scenDownload").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([$("scenText").value], { type: "text/plain" }));
+  a.download = ($("scenSaveName").value.trim() || (selected || "script").replace(/\.toml$/, "")) + ".toml";
+  document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(a.href);
+};
+$("scenDelete").onclick = async () => {
+  if (!selected || !confirm("Delete the script " + selected + " from the box?")) return;
+  const j = await api("/api/scenarios/delete", { name: selected });
+  if (!j.ok) { $("scenMsg").innerHTML = `<span class="err">${esc(j.error || "no answer")}</span>`; return; }
+  $("scenEdit").style.display = "none"; selected = null; mode = "none";
+  $("scenUpMsg").textContent = "Deleted " + j.name + ".";
+  loadScenarios();
+};
+$("scenFile").onchange = async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const name = f.name.toLowerCase().replace(/\.(toml|txt)$/, "").replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+  await saveScript(name, await f.text(), "scenUpMsg");
+  e.target.value = "";
+};
 
 // ---------------------------------------------------------------- quick test
 const DEFAULTS = { dst_mac: "28:63:36:e9:6f:dd", dst_ip: "192.168.1.10", src_ip: "192.168.1.250",

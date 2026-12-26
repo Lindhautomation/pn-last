@@ -17,7 +17,8 @@ TOKEN = "t0k3n"
 class Api(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.ctl = Controller(None, os.path.join(HERE, "scenarios"), self.tmp.name, [], simulate=True, deadman_s=2)
+        self.ctl = Controller(None, os.path.join(HERE, "scenarios"), self.tmp.name, [], simulate=True, deadman_s=2,
+                              own_dir=os.path.join(self.tmp.name, "scripts"))
         self.srv = make_server(self.ctl, "127.0.0.1", 0, TOKEN)
         threading.Thread(target=self.srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         self.base = f"http://127.0.0.1:{self.srv.server_address[1]}"
@@ -39,6 +40,36 @@ class Api(unittest.TestCase):
                 return r.status, json.loads(r.read())
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
+
+    def test_own_scripts(self):
+        """Scripts saved from the page: checked, kept outside the program, listed, read, replaced, deleted."""
+        text = 'name = "Mitt test"\nnetwork = "rigg"\n[[step]]\nname = "paus"\nmodule = "pause"\nhold_s = 5\n'
+        st, j = self.call("/api/scenarios/save", {"name": "20-my-test", "text": text})
+        self.assertEqual((st, j["ok"], j["name"], j["new"], j["limits"]), (200, True, "20-my-test.toml", True, []))
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp.name, "scripts", "20-my-test.toml")))
+        st, j = self.call("/api/scenarios")
+        own = [x for x in j["scenarios"] if x["own"]]
+        self.assertEqual([(x["name"], x["title"], x["ok"]) for x in own], [("20-my-test.toml", "Mitt test", True)])
+        self.assertTrue(any(x["name"].startswith("10-") and not x["own"] for x in j["scenarios"]))
+        self.assertEqual(self.call("/api/scenarios/20-my-test.toml")[1]["text"], text)
+        st, j = self.call("/api/scenarios/save", {"name": "20-my-test.toml", "text": text.replace("Mitt", "Vårt")})
+        self.assertEqual((j["ok"], j["new"]), (True, False))                           # saved again under the same name
+        self.assertEqual(self.call("/api/run", {"name": "20-my-test.toml", "network": "rigg"})[0], 200)   # and it runs
+        self.ctl.request_stop("test")
+        self.ctl.thread.join(5)
+        for body, why in (({"name": "../x", "text": text}, "a-z"), ({"name": "UPPER", "text": text}, "a-z"),
+                          ({"name": "ok-name", "text": "this is [not toml"}, "cannot be read"),
+                          ({"name": "ok-name", "text": 'name = "x"\n[[step]]\nmodule = "nosuch"\nhold_s = 1\n'}, "cannot be read"),
+                          ({"name": "ok-name", "text": ""}, "empty"), ({"name": "ok-name", "text": "#" * 70000}, "larger"),
+                          ({"name": "13-storm-upp-och-ner", "text": text}, "comes with the program")):
+            st, j = self.call("/api/scenarios/save", body)
+            self.assertEqual(st, 400, body["name"])
+            self.assertIn(why, j["error"])
+        self.assertEqual(os.listdir(os.path.join(self.tmp.name, "scripts")), ["20-my-test.toml"])
+        self.assertEqual(self.call("/api/scenarios/save", {"name": "x", "text": text}, token="wrong")[0], 401)
+        self.assertEqual(self.call("/api/scenarios/delete", {"name": "13-storm-upp-och-ner.toml"})[0], 400)   # not one of ours
+        self.assertEqual(self.call("/api/scenarios/delete", {"name": "20-my-test.toml"})[1]["ok"], True)
+        self.assertEqual(os.listdir(os.path.join(self.tmp.name, "scripts")), [])
 
     def wait_state(self, state, timeout=8):
         t = time.time()
