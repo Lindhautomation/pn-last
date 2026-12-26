@@ -241,6 +241,25 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
     await page.waitForFunction(() => document.querySelector('#clockNow').textContent.includes('0.120 s behind'));
     ok(true, 'clock: ' + (await text('#clockNow')));
     await page.waitForSelector('#updFile');
+    // signed versions: a key is put in, then a zip without its signature is refused; the key is removed again
+    ok((await text('#updBody')).includes('No key is in the box') && !(await page.locator('#updSig').count()), 'signing: without a key the page says that versions are not checked');
+    await page.fill('#keyText', 'not a key');
+    await page.click('#keySave');
+    await page.waitForFunction(() => document.querySelector('#keyMsg').textContent.includes('not a public key'));
+    await page.fill('#keyText', 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl test');
+    await page.click('#keySave');
+    await page.waitForSelector('#updSig');
+    ok((await text('#updBody')).includes('only takes versions signed') && (await text('#keyFp')).startsWith('SHA256:'), 'signing: the key is in, shown with its fingerprint: ' + await text('#keyFp'));
+    await page.setInputFiles('#updFile', newZip);
+    await page.click('#updUpload');
+    await page.waitForFunction(() => document.querySelector('#updMsg').textContent.includes('Choose the signature file'));
+    await page.setInputFiles('#updSig', { name: 'x.sig', mimeType: 'text/plain', buffer: Buffer.from('-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n') });
+    await page.click('#updUpload');
+    await page.waitForFunction(() => document.querySelector('#updMsg').textContent.includes('Not accepted'));
+    ok(/does NOT fit|cannot check signatures/.test(await text('#updMsg')), 'signing: a zip with a wrong signature is refused: ' + await text('#updMsg'));
+    await page.click('#keyDel');            // allowed here: the test reaches the page on the service port
+    await page.waitForFunction(() => document.querySelector('#updBody').textContent.includes('No key is in the box'));
+    ok(true, 'signing: the key is removed on the service port');
     await page.setInputFiles('#updFile', path.join(ROOT, 'tests', 'ui_test.js'));
     await page.click('#updUpload');
     await page.waitForFunction(() => document.querySelector('#updMsg').textContent.includes('not a zip'));

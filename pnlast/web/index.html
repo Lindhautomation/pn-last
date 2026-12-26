@@ -674,7 +674,8 @@ async function loadSystem() {
   $("updNow").innerHTML = `Running: <b>${esc(u.version)}</b>` + (u.available ? ` <span class="muted">(${esc(u.current)})</span>` +
       (u.previous ? ` · kept from before: <b>${esc(u.previous)}</b>` : " · no earlier version kept") : "") +
     (u.failed ? `\n<span class="err">Version ${esc(u.failed)} did not start, so the box went back to this one by itself.</span>` : "");
-  const uk = JSON.stringify([u.available, u.staged, u.previous]);
+  const sg = u.signing || {};
+  const uk = JSON.stringify([u.available, u.staged, u.previous, sg]);
   if (uk !== updKey) {
     updKey = uk;
     const st = u.staged;
@@ -682,18 +683,44 @@ async function loadSystem() {
       (st ? `<div class="side"><b>Uploaded and checked: version ${esc(st.version)}</b>
           <div class="muted">${st.files} files, ${Math.round(st.size / 1024)} kB, uploaded ${esc(st.uploaded_utc)} UTC</div>
           <div class="muted">Fingerprint (SHA-256), compare it with the one you were sent: <span id="updSha" style="word-break:break-all">${esc(st.sha256)}</span></div>
+          <div class="${st.signed ? "okc" : "err"}">${st.signed ? "Signed with the key in the box: the signature is right." : "NOT signed (no key is in the box, so it was not checked)."}</div>
           ${st.same_as_running ? `<div class="err">This is the version that already runs.</div>` : ""}
           <div class="row"><button id="updInstall" class="go" ${st.same_as_running ? "disabled" : ""}>Install and restart</button><button id="updDiscard">Throw away</button></div></div>`
-        : `<div class="row"><label>New version (zip file) <input type="file" id="updFile" accept=".zip"></label><button id="updUpload" class="go">Upload and check</button></div>`) +
+        : `<div class="row"><label>New version (zip file) <input type="file" id="updFile" accept=".zip"></label>` +
+          (sg.key_set ? `<label>Its signature (.sig file) <input type="file" id="updSig" accept=".sig"></label>` : "") +
+          `<button id="updUpload" class="go">Upload and check</button></div>`) +
+      (!u.available ? "" : `<div class="side" style="margin-top:8px"><b>Signed versions</b>` +
+        (sg.key_set ? `<div class="okc">This box only takes versions signed with our key.</div>
+            <div class="muted">Key in the box: ${esc(sg.type)} <span id="keyFp" style="word-break:break-all">${esc(sg.fingerprint)}</span></div>` +
+            (sg.tool ? "" : `<div class="err">The program ssh-keygen is missing on the box, so no signature can be checked and no version can be put in. Run the installer again.</div>`) +
+            `<div class="muted">The key can be changed or removed only on the service port (laptop on a cable in the USB network adapter of the box).</div>
+            <div class="row"><input id="keyText" size="40" placeholder="new key: the line of chaosbox-key.pub"><button id="keySave">Change the key</button><button id="keyDel">Remove the key</button></div>`
+          : `<div class="err">No key is in the box: any zip file of a Chaos Box version is accepted, signed or not.</div>
+            <div class="muted">Paste the one line of your file chaosbox-key.pub here. From then on the box refuses every zip file without a valid signature.</div>
+            <div class="row"><input id="keyText" size="40" placeholder="ssh-ed25519 AAAA…"><button id="keySave" class="go">Put the key in</button></div>`) +
+        `<div id="keyMsg" class="msg"></div></div>`) +
       (u.previous ? `<div class="row"><button id="updBack">Go back to ${esc(u.previous)}</button></div>` : "");
     if ($("updUpload")) $("updUpload").onclick = async () => {
       const f = $("updFile").files[0];
       if (!f) { $("updMsg").innerHTML = `<span class="err">Choose the zip file first.</span>`; return; }
       $("updMsg").textContent = "Uploading…";
-      const r = await fetch("/api/update/upload", { method: "POST", headers: { "X-PNLast-Token": TOKEN, "Content-Type": "application/zip" }, body: f }).then(x => x.json()).catch(() => ({ error: "no answer from the box" }));
+      const h = { "X-PNLast-Token": TOKEN, "Content-Type": "application/zip" };
+      const sf = $("updSig") && $("updSig").files[0];
+      if ($("updSig") && !sf) { $("updMsg").innerHTML = `<span class="err">Choose the signature file (.sig) that belongs to the zip file too.</span>`; return; }
+      if (sf) h["X-Chaosbox-Signature"] = btoa(await sf.text());
+      const r = await fetch("/api/update/upload", { method: "POST", headers: h, body: f }).then(x => x.json()).catch(() => ({ error: "no answer from the box" }));
       $("updMsg").innerHTML = r.ok ? "" : `<span class="err">Not accepted: ${esc(r.error)}</span>`;
       loadSystem();
     };
+    const keyDo = async (key, ask) => {
+      if (ask && !confirm(ask)) return;
+      const r = await api("/api/update/key", { key });
+      if (!r.ok) { $("keyMsg").innerHTML = `<span class="err">${esc(r.error || "no answer from the box")}</span>`; return; }
+      updKey = ""; await loadSystem();
+    };
+    if ($("keySave")) $("keySave").onclick = () => $("keyText").value.trim() ? keyDo($("keyText").value.trim(),
+      "Put this key in the box? From then on only zip files signed with it are accepted.") : ($("keyMsg").innerHTML = `<span class="err">Paste the line of chaosbox-key.pub first.</span>`);
+    if ($("keyDel")) $("keyDel").onclick = () => keyDo("", "Remove the key? The box then accepts unsigned versions again.");
     const act = (id, path, ask, done) => { if ($(id)) $(id).onclick = async () => {
       if (ask && !confirm(ask)) return;
       const r = await api(path, {});

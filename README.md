@@ -57,6 +57,12 @@ diagnosis rules of Profinet-analys. Besides the net load, `pnlast serve --bridge
   The look of the page follows Josef's sketch of 13 Dec 2026 more closely (dark, tabs as buttons, fault buttons in
   a grid). Only styles were changed: no function, no text, no order. Still different from the sketch: sliders
   instead of knobs with - and +, no oscilloscope picture, no choice of one device, texts in English.
+  Signed versions (Mattias 26 Dec 2026). Hälsa, Version of the program: paste the one line of the public key
+  (chaosbox-key.pub). From then on the box takes a new version only together with its signature file (.sig),
+  made with `ssh-keygen -Y sign -f chaosbox-key -n chaosbox-release chaos-box-x.y.z.zip`. The box checks with its
+  own ssh-keygen before anything in the zip is opened. The key in the box can be changed or removed only on the
+  service port. Without a key the box takes unsigned versions as before and says so. Going back to the version
+  before needs no signature. Not covered: the first installation from the USB stick (install.sh) is not checked.
 - from 0.3.5: **service port** (Mattias 22 Dec 2026). Any USB network adapter plugged into the box gets the fixed
   address 192.168.77.1 and hands the laptop on its cable an address by itself. `http://192.168.77.1:8470/` there
   opens the page with its access code, so no WiFi is needed and a lost address is no problem. Nothing is routed

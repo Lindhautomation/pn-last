@@ -14,6 +14,7 @@ import http.client
 import io
 import json
 import os
+import tempfile
 import subprocess
 import sys
 import time
@@ -394,6 +395,37 @@ def main() -> int:
     ok(bool(page.up()), "and the page answers again")
     q = sh("tc qdisc show dev enp1s0") + sh("tc qdisc show dev enp2s0")
     ok("netem" not in q, "with clean ports")
+    # signed versions (0.3.11): with our key in the box, only a zip with the right signature is taken
+    import base64
+    work = tempfile.mkdtemp()
+    def signed_upload(data, key=None):
+        h = {"X-PNLast-Token": page.token, "Content-Type": "application/zip"}
+        if key:
+            zf = os.path.join(work, "v.zip")
+            with open(zf, "wb") as f:
+                f.write(data)
+            sh(f"rm -f {zf}.sig; ssh-keygen -Y sign -f {key} -n chaosbox-release {zf} 2>/dev/null")
+            h["X-Chaosbox-Signature"] = base64.b64encode(open(zf + ".sig", "rb").read()).decode()
+        try:
+            with urllib.request.urlopen(urllib.request.Request(page.base + "/api/update/upload", data=data, method="POST", headers=h), timeout=20) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return json.loads(e.read())
+    for k in ("ours", "theirs"):
+        sh(f"ssh-keygen -q -t ed25519 -N '' -C test -f {work}/{k}")
+    z = version_zip("9.9.30")
+    r = page.call("/api/update/key", {"key": open(f"{work}/ours.pub").read().strip()})
+    ok(bool(r.get("ok")) and r["signing"]["key_set"] and r["signing"]["tool"], "signing: our key is put in from the page, and the box can check signatures")
+    r = signed_upload(z)
+    ok(not r.get("ok") and "only takes signed" in r.get("error", ""), "signing: a zip without a signature is refused")
+    r = signed_upload(z, f"{work}/theirs")
+    ok(not r.get("ok") and "does NOT fit" in r.get("error", ""), "signing: a zip signed with another key is refused")
+    r = signed_upload(z, f"{work}/ours")
+    ok(bool(r.get("ok")) and r["staged"]["signed"] is True, "signing: the zip signed with our key is taken: " + json.dumps(r)[:160])
+    page.call("/api/update/discard", {})
+    r = page.call("/api/update/key", {"key": open(f"{work}/theirs.pub").read().strip()})
+    ok(not r.get("ok") and "service port" in r.get("error", ""), "signing: the key cannot be swapped from the page, only on the service port")
+
     # an access code that begins with "-" (0.3.8 and older made one in about 1 install of 64, and the
     # program then never started: "argument --token: expected one argument")
     sh("sed -i 's/^TOKEN=.*/TOKEN=-Ab_cd-Ef12/' /etc/chaosbox.conf && systemctl restart chaosbox")

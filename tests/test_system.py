@@ -176,6 +176,51 @@ class Sys(unittest.TestCase):
         self.assertFalse(System(os.path.join(self.tmp.name, "s3"), simulate=True).update_view()["available"])
 
     @unittest.skipUnless(sys.platform.startswith("linux") and os.path.exists("/usr/bin/python3"), "start.sh is for the box")
+    @unittest.skipUnless(shutil.which("ssh-keygen"), "ssh-keygen is not on this machine")
+    def test_signed_versions(self):
+        """With a key in the box only a zip with a right signature is taken (Mattias 26 Dec 2026)."""
+        d = self.tmp.name
+        def keypair(name):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", os.path.join(d, name)], check=True)
+            return open(os.path.join(d, name + ".pub")).read().strip()
+        def sign(name, data):
+            f = os.path.join(d, "v.zip")
+            with open(f, "wb") as fh:
+                fh.write(data)
+            if os.path.exists(f + ".sig"):
+                os.remove(f + ".sig")
+            subprocess.run(["ssh-keygen", "-Y", "sign", "-f", os.path.join(d, name), "-n", "chaosbox-release", f], check=True, capture_output=True)
+            return open(f + ".sig", "rb").read()
+        pub, other = keypair("ours"), keypair("theirs")
+        z = version_zip("9.9.20")
+        self.assertFalse(self.sys.update_view()["signing"]["key_set"])
+        self.assertFalse(self.sys.update_upload(z)["signed"])                          # no key: taken as before, said to be unsigned
+        self.sys.update_discard()
+        for bad in ("hello", "ssh-ed25519 short", pub + "\n" + other):
+            with self.assertRaises(BoxError):
+                self.sys.signing_set_key(bad)
+        v = self.sys.signing_set_key(pub)["signing"]
+        self.assertTrue(v["key_set"] and v["fingerprint"].startswith("SHA256:") and v["type"] == "ssh-ed25519")
+        fp = subprocess.run(["ssh-keygen", "-lf", os.path.join(d, "ours.pub")], capture_output=True, text=True).stdout.split()[1]
+        self.assertEqual(v["fingerprint"], fp)                                         # the same fingerprint ssh-keygen shows
+        for sig, why in ((None, "only takes signed"), (b"not a signature", "not a signature"),
+                         (sign("theirs", z), "does NOT fit"), (sign("ours", z + b"x"), "does NOT fit")):
+            with self.assertRaises(BoxError) as e:
+                self.sys.update_upload(z, sig)
+            self.assertIn(why, str(e.exception))
+            self.assertIsNone(self.sys.update_view()["staged"])
+        self.assertTrue(self.sys.update_upload(z, sign("ours", z))["signed"])           # the right one
+        self.sys.update_discard()
+        with self.assertRaises(BoxError):                                              # the key is not swapped from the page
+            self.sys.signing_set_key(other)
+        with self.assertRaises(BoxError):
+            self.sys.signing_set_key("")
+        self.sys.signing_set_key(other, on_service_port=True)                          # only with a cable in the box itself
+        with self.assertRaises(BoxError):
+            self.sys.update_upload(z, sign("ours", z))
+        self.sys.signing_set_key("", on_service_port=True)
+        self.assertFalse(self.sys.update_view()["signing"]["key_set"])
+
     def test_start_script_takes_a_bad_version_back(self):
         """start.sh from install.sh: a new version that fails to start twice gives way to the one before."""
         text = open(os.path.join(HERE, "install.sh"), encoding="utf-8").read()

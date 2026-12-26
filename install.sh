@@ -88,7 +88,7 @@ report() {
     echo
     echo "--- What the program needs"
     echo "python3: $(python3 --version 2>&1 || true)"
-    for c in tc ethtool wpa_supplicant netplan; do
+    for c in tc ethtool wpa_supplicant netplan ssh-keygen; do
         if command -v "$c" >/dev/null; then echo "$c: there"; else echo "$c: MISSING"; fi
     done
     if modinfo sch_netem >/dev/null 2>&1; then echo "disturbance module (sch_netem): there"; else echo "disturbance module (sch_netem): MISSING (installed by the installation)"; fi
@@ -148,7 +148,7 @@ trap 'exit_code_at_end=$?; stty echo 2>/dev/null || true; save_report "$exit_cod
 
 STEP="1 packages"
 echo "1/4 Installing what the program needs ..."
-if ! { apt-get update -q && apt-get install -y -q python3 python3-tomli iproute2 ethtool avahi-daemon wpasupplicant "linux-modules-extra-$(uname -r)"; }; then
+if ! { apt-get update -q && apt-get install -y -q python3 python3-tomli iproute2 ethtool avahi-daemon wpasupplicant openssh-client "linux-modules-extra-$(uname -r)"; }; then
     if have_all; then
         echo "No new packages could be fetched (no internet?), but everything the program needs is already here. Going on."
     else

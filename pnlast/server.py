@@ -7,6 +7,7 @@ WiFi gone), sending stops by itself.
 """
 from __future__ import annotations
 
+import base64
 import glob
 import json
 import os
@@ -605,8 +606,15 @@ class Handler(BaseHTTPRequestHandler):
                         self.close_connection = True
                     raise BoxError("choose the zip file of a Chaos Box version")
                 data = self.rfile.read(n)
-                return self._send(200, {"ok": True, "staged": ctl._sys().update_upload(data)})
+                sig = self.headers.get("X-Chaosbox-Signature") or ""        # the .sig file, base64
+                try:
+                    sig = base64.b64decode(sig, validate=True) if sig else None
+                except ValueError:
+                    raise BoxError("the signature file could not be read")
+                return self._send(200, {"ok": True, "staged": ctl._sys().update_upload(data, sig)})
             body = self._body()
+            if path == "/api/update/key":
+                return self._send(200, ctl._sys().signing_set_key(str(body.get("key") or ""), self._on_service_port()))
             if path.startswith(("/api/system/", "/api/update/")):
                 return self._send(200, ctl.system_call(path, body))
             if path == "/api/heartbeat":
