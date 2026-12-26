@@ -7,6 +7,7 @@ WiFi gone), sending stops by itself.
 """
 from __future__ import annotations
 
+import base64
 import glob
 import json
 import os
@@ -32,6 +33,8 @@ from .senders import NullSender, open_sender
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 NAME_RE = re.compile(r"^[A-Za-z0-9_.\-]+\.toml$")
+OWN_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9\-]{0,59}\.toml$")     # scripts saved from the page
+OWN_MAX_BYTES, OWN_MAX_FILES = 64_000, 200
 LOG_RE = re.compile(r"^pnlast-[A-Za-z0-9_.\-]+\.(jsonl|facit\.json)$")
 RATE_HISTORY = 600  # seconds of rate records kept for the live view
 
@@ -45,9 +48,11 @@ class Controller:
 
     def __init__(self, adapter, scenarios_dir: str, log_dir: str, protect: list[str],
                  simulate: bool = False, allow_ipv4: bool = False, ntp_server: str | None = None,
-                 deadman_s: float = DEFAULT_LIMITS.deadman_s, box: Box | None = None, system=None):
+                 deadman_s: float = DEFAULT_LIMITS.deadman_s, box: Box | None = None, system=None,
+                 own_dir: str | None = None):
         self.adapter = adapter
         self.scenarios_dir = scenarios_dir
+        self.own_dir = own_dir          # scripts saved from the page: kept outside the program, so they survive a new version
         self.log_dir = log_dir
         self.protect = protect
         self.simulate = simulate
@@ -80,11 +85,17 @@ class Controller:
     def src_mac(self) -> bytes:
         return F.mac(self.adapter.mac) if self.adapter else F.DEFAULT_SRC_MAC
 
+    def _script_files(self) -> list[tuple[str, str, bool]]:
+        """(name, path, own) of every script: the ones that come with the program, then the saved ones."""
+        out = [(os.path.basename(p), p, False) for p in sorted(glob.glob(os.path.join(self.scenarios_dir, "*.toml")))]
+        if self.own_dir:
+            out += [(os.path.basename(p), p, True) for p in sorted(glob.glob(os.path.join(self.own_dir, "*.toml")))]
+        return out
+
     def list_scenarios(self) -> list[dict]:
         out = []
-        for path in sorted(glob.glob(os.path.join(self.scenarios_dir, "*.toml"))):
-            name = os.path.basename(path)
-            item = {"name": name}
+        for name, path, own in self._script_files():
+            item = {"name": name, "own": own}
             try:
                 text = self.scenario_text(name)
                 sc = parse(tomllib.loads(text), self.src_mac(), name)
@@ -101,8 +112,48 @@ class Controller:
     def scenario_text(self, name: str) -> str:
         if not NAME_RE.match(name):
             raise ScenarioError("bad scenario name")
-        with open(os.path.join(self.scenarios_dir, name), encoding="utf-8") as f:
-            return f.read()
+        for n, path, _own in self._script_files():
+            if n == name:
+                with open(path, encoding="utf-8") as f:
+                    return f.read()
+        raise ScenarioError(f"there is no script named {name}")
+
+    def save_script(self, body: dict) -> dict:
+        """Save a script written or uploaded on the page. It is checked like any script before it is kept:
+        one that cannot be read is refused. Limits are checked again at every start, as for all scripts."""
+        if not self.own_dir:
+            raise ScenarioError("this server keeps no scripts of its own (no state folder)")
+        name, text = str(body.get("name") or "").strip(), body.get("text")
+        if name and not name.endswith(".toml"):
+            name += ".toml"
+        if not OWN_NAME_RE.match(name):
+            raise ScenarioError("the name may hold a-z, 0-9 and - only, at most 60 characters (for example 20-my-test)")
+        if not isinstance(text, str) or not text.strip():
+            raise ScenarioError("the script is empty")
+        if len(text.encode("utf-8")) > OWN_MAX_BYTES:
+            raise ScenarioError(f"the script is larger than {OWN_MAX_BYTES // 1000} kB")
+        if os.path.exists(os.path.join(self.scenarios_dir, name)):
+            raise ScenarioError(f"{name} is a script that comes with the program: save yours under another name")
+        try:
+            sc = parse(tomllib.loads(text), self.src_mac(), name)
+        except (ValueError, tomllib.TOMLDecodeError) as e:
+            raise ScenarioError(f"the script cannot be read, so it is not saved: {e}")
+        os.makedirs(self.own_dir, exist_ok=True)
+        path = os.path.join(self.own_dir, name)
+        new = not os.path.exists(path)
+        if new and len(glob.glob(os.path.join(self.own_dir, "*.toml"))) >= OWN_MAX_FILES:
+            raise ScenarioError(f"the box already keeps {OWN_MAX_FILES} scripts of your own: delete one first")
+        with open(path + ".new", "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(path + ".new", path)
+        return {"ok": True, "name": name, "new": new, "title": sc.name, "limits": check_limits(sc)}
+
+    def delete_script(self, body: dict) -> dict:
+        name = str(body.get("name") or "")
+        if not self.own_dir or not OWN_NAME_RE.match(name) or not os.path.isfile(os.path.join(self.own_dir, name)):
+            raise ScenarioError("only a script that was saved from the page can be deleted")
+        os.remove(os.path.join(self.own_dir, name))
+        return {"ok": True, "name": name}
 
     def build(self, body: dict):
         """Scenario from {"name"}, {"text"} or {"quick": {...}} in a request."""
@@ -555,8 +606,15 @@ class Handler(BaseHTTPRequestHandler):
                         self.close_connection = True
                     raise BoxError("choose the zip file of a Chaos Box version")
                 data = self.rfile.read(n)
-                return self._send(200, {"ok": True, "staged": ctl._sys().update_upload(data)})
+                sig = self.headers.get("X-Chaosbox-Signature") or ""        # the .sig file, base64
+                try:
+                    sig = base64.b64decode(sig, validate=True) if sig else None
+                except ValueError:
+                    raise BoxError("the signature file could not be read")
+                return self._send(200, {"ok": True, "staged": ctl._sys().update_upload(data, sig)})
             body = self._body()
+            if path == "/api/update/key":
+                return self._send(200, ctl._sys().signing_set_key(str(body.get("key") or ""), self._on_service_port()))
             if path.startswith(("/api/system/", "/api/update/")):
                 return self._send(200, ctl.system_call(path, body))
             if path == "/api/heartbeat":
@@ -564,6 +622,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "state": ctl.state})
             if path == "/api/validate":
                 return self._send(200, ctl.validate(body))
+            if path == "/api/scenarios/save":
+                return self._send(200, ctl.save_script(body))
+            if path == "/api/scenarios/delete":
+                return self._send(200, ctl.delete_script(body))
             if path == "/api/run":
                 return self._send(200, ctl.start(body))
             if path == "/api/moved":

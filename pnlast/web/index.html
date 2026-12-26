@@ -4,44 +4,50 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Chaos Box</title>
-<!-- Functional first version. The four tabs and their order are Josef's (Trafik, Scenarier, Hälsa, Logg);
-     he does the visual design later. All logic is in the <script> at the bottom and talks only to the
+<!-- The four tabs and their order are Josef's (Trafik, Scenarier, Hälsa, Logg). Since 0.3.11 the look follows
+     his sketch of 13 Dec 2026 (dark, cards, tabs as buttons, fault buttons in a grid); the knobs are still sliders. All logic is in the <script> at the bottom and talks only to the
      REST API (/api/...), so the look can change without moving any function. -->
 <style>
-  :root { --red:#c62828; --bg:#f6f7f9; --card:#fff; --line:#d9dde3; --text:#1d2329; --muted:#66707a; --ok:#2e7d32; --warn:#b26a00; }
+  :root { --red:#e5484d; --bg:#121517; --card:#1b1f22; --line:#2c3236; --text:#e8ecee; --muted:#b4bcc1; --ok:#86d993; --warn:#f5a524;
+          --btn:#23282b; --edge:#454d52; --deep:#0d1011; color-scheme:dark; }
   * { box-sizing:border-box; }
-  body { margin:0; font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+  body { margin:0; font:14px/1.45 "Roboto Condensed", "Arial Narrow", system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
   header { position:sticky; top:0; z-index:10; display:flex; align-items:center; gap:16px; padding:10px 16px;
-           background:#20262d; color:#fff; flex-wrap:wrap; }
+           background:var(--card); color:var(--text); flex-wrap:wrap; border-bottom:1px solid var(--line); }
   header h1 { font-size:18px; margin:0; }
-  #state { padding:3px 10px; border-radius:12px; font-weight:600; background:#4b5560; }
-  #state.running { background:var(--ok); } #state.stopping { background:var(--warn); }
+  #state { padding:3px 10px; border-radius:12px; font-weight:600; background:#2a3034; color:var(--ok); }
+  #state.running { background:var(--ok); color:#0d1011; } #state.stopping { background:var(--warn); color:#0d1011; }
   #now { flex:1; min-width:200px; }
-  #stopBtn { font-size:20px; font-weight:700; padding:12px 32px; border:0; border-radius:8px; background:var(--red);
+  #stopBtn { font-size:20px; font-weight:700; padding:12px 32px; border:0; border-radius:28px; background:var(--red);
              color:#fff; cursor:pointer; box-shadow:0 2px 6px rgba(0,0,0,.3); }
   #stopBtn:active { transform:translateY(1px); }
   main { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px; padding:14px; }
   @media (max-width:1000px) { main { grid-template-columns:minmax(0,1fr); } }
-  section { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:12px 14px; min-width:0; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; min-width:0; }
   section.wide { grid-column:1 / -1; }
   h2 { font-size:15px; margin:0 0 8px; }
   table { border-collapse:collapse; width:100%; }
   th, td { text-align:left; padding:4px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
   th { font-weight:600; color:var(--muted); font-size:12px; }
-  tr.sel { background:#e8f0fe; } tr.click { cursor:pointer; } tr.click:hover { background:#f0f4fa; }
-  tr.cur { background:#e6f4ea; font-weight:600; } tr.done td { color:var(--muted); }
-  textarea { width:100%; min-height:220px; font:12px/1.4 ui-monospace, Consolas, monospace; }
-  input[type=text], input[type=number], select { padding:4px 6px; border:1px solid var(--line); border-radius:4px; font:inherit; }
+  tr.sel { background:#17251b; box-shadow:inset 3px 0 0 var(--ok); } tr.click { cursor:pointer; } tr.click:hover { background:#23282b; }
+  tr.cur { background:#17251b; font-weight:600; } tr.done td { color:var(--muted); }
+  textarea { width:100%; min-height:220px; font:12px/1.4 ui-monospace, Consolas, monospace; background:var(--deep); color:var(--text);
+             border:1px solid var(--line); border-radius:8px; padding:8px; }
+  input[type=text], input[type=number], input:not([type]), select { padding:4px 6px; border:1px solid var(--edge); border-radius:6px; font:inherit;
+             background:var(--deep); color:var(--text); }
+  input[type=range], input[type=checkbox] { accent-color:var(--ok); }
+  a { color:var(--ok); }
   .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin:6px 0; }
   .row label { display:flex; gap:4px; align-items:center; }
-  button { padding:6px 14px; border:1px solid var(--line); border-radius:6px; background:#fff; cursor:pointer; font:inherit; }
-  button.go { background:var(--ok); color:#fff; border-color:var(--ok); font-weight:600; }
+  button { padding:6px 14px; border:1px solid var(--edge); border-radius:8px; background:var(--btn); color:var(--text); cursor:pointer; font:inherit; }
+  button:focus-visible { outline:2px solid var(--ok); outline-offset:2px; }
+  button.go { background:var(--ok); color:#0d1011; border-color:var(--ok); font-weight:600; }
   button:disabled { opacity:.5; cursor:default; }
   .msg { white-space:pre-wrap; font-size:13px; margin-top:6px; }
   .err { color:var(--red); } .okc { color:var(--ok); } .muted { color:var(--muted); }
-  .tag { display:inline-block; padding:0 6px; border-radius:8px; font-size:11px; background:#eceff3; margin-right:4px; }
-  .tag.warn { background:#fff1d6; color:var(--warn); } .tag.bad { background:#fde2e2; color:var(--red); }
-  canvas { width:100%; height:220px; display:block; }
+  .tag { display:inline-block; padding:0 6px; border-radius:8px; font-size:11px; background:#2a3034; margin-right:4px; }
+  .tag.warn { background:#3a2c10; color:var(--warn); } .tag.bad { background:#3b1a1c; color:#ff9a9d; }
+  canvas { width:100%; height:220px; display:block; background:var(--deep); border:1px solid var(--line); border-radius:10px; }
   .big { font-size:28px; font-weight:700; }
   .kv { display:flex; gap:22px; flex-wrap:wrap; margin-bottom:6px; }
   .kv div span { display:block; color:var(--muted); font-size:12px; }
@@ -52,35 +58,37 @@
   #moveSub { font-size:13px; color:#5b5130; margin-top:4px; }
   #movedBtn { font-size:17px; font-weight:700; padding:12px 24px; border:0; border-radius:8px; background:#20262d; color:#fff; white-space:nowrap; }
   #movedBtn:disabled { opacity:.6; }
-  #dstate { padding:3px 10px; border-radius:12px; font-weight:600; background:var(--red); display:none; }
-  #placeChip { padding:3px 10px; border-radius:12px; background:#4b5560; cursor:pointer; max-width:100%; }
-  #placeChip.ok { background:#2f5d8a; } #placeChip.bad { background:var(--warn); }
-  nav { display:flex; background:#2b333c; position:sticky; top:0; z-index:9; }
-  nav button { flex:1; border:0; border-radius:0; background:none; color:#c9d1d9; padding:12px 6px; font-size:15px;
-               border-bottom:3px solid transparent; }
-  nav button.on { color:#fff; border-bottom-color:#fff; font-weight:600; }
+  #dstate { padding:3px 10px; border-radius:12px; font-weight:600; background:var(--red); color:#fff; display:none; }
+  #placeChip { padding:3px 10px; border-radius:8px; background:var(--btn); border:1px solid var(--edge); cursor:pointer; max-width:100%; }
+  #placeChip.ok { background:#17251b; border-color:#2f5a38; color:var(--ok); } #placeChip.bad { background:var(--warn); color:#0d1011; }
+  nav { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:6px; padding:10px 14px; background:var(--card);
+        border-bottom:1px solid var(--line); position:sticky; top:0; z-index:9; }
+  nav button { min-height:44px; border:1px solid var(--line); border-radius:8px; background:var(--btn); color:var(--text); padding:6px; font-size:15px; }
+  nav button.on { border-color:var(--ok); background:#17251b; font-weight:600; }
   .cards { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:10px; }
-  @media (max-width:700px) { .cards { grid-template-columns:minmax(0,1fr); } }
-  .card { border:2px solid var(--line); border-radius:10px; padding:10px 12px; cursor:pointer; background:#fff; text-align:left; }
-  .card.on { border-color:#1565c0; background:#eef4fd; }
+  .card { border:2px solid var(--line); border-radius:8px; padding:10px 12px; cursor:pointer; background:var(--btn); text-align:left; min-height:48px; }
+  .card.on { border-color:var(--ok); background:#17251b; }
+  /* narrow screens: the fault buttons stay in a grid, as in the sketch; only the chosen one shows its explanation */
+  @media (max-width:700px) { .cards { grid-template-columns:repeat(2, minmax(0,1fr)); gap:6px; grid-auto-flow:dense; } .card { text-align:center; }
+    .card:not(.on) span { display:none; } .card.on { grid-column:1 / -1; text-align:left; } }
   .card b { display:block; font-size:15px; }
   .knob { display:grid; grid-template-columns:80px minmax(0,1fr) 170px; gap:10px; align-items:center; margin:10px 0; }
   .knob b { font-size:12px; letter-spacing:.06em; color:var(--muted); }
   .knob input[type=range] { width:100%; }
   .knob input[type=number] { width:70px; }
   .marks { margin:-4px 0 8px 90px; font-size:12px; color:var(--muted); display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
-  .mark { padding:1px 8px; border-radius:10px; background:#eceff3; color:#20262d; cursor:pointer; border:0; font-size:12px; }
-  .mark.yellow { background:#fdf0c4; } .mark.red { background:#fde2e2; color:var(--red); }
+  .mark { padding:1px 8px; border-radius:10px; background:#2a3034; color:var(--text); cursor:pointer; border:0; font-size:12px; }
+  .mark.yellow { background:#3a2c10; color:var(--warn); } .mark.red { background:#3b1a1c; color:#ff9a9d; }
   #distBtn { font-size:17px; font-weight:700; padding:12px 28px; border:0; border-radius:8px; background:var(--red); color:#fff; }
-  #distBtn.stop { background:#20262d; }
-  .pill { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; font-weight:600; background:#eceff3; }
-  .pill.yes { background:#dff3e2; color:var(--ok); } .pill.no { background:#fde2e2; color:var(--red); }
+  #distBtn.stop { background:var(--btn); border:2px solid var(--red); }
+  .pill { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; font-weight:600; background:#2a3034; }
+  .pill.yes { background:#17251b; color:var(--ok); } .pill.no { background:#3b1a1c; color:#ff9a9d; }
   .two { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:10px; }
   @media (max-width:700px) { .two { grid-template-columns:minmax(0,1fr); } }
-  .side { border:1px solid var(--line); border-radius:8px; padding:8px 10px; }
+  .side { border:1px solid var(--line); border-radius:10px; padding:8px 10px; background:var(--deep); }
   .side input { width:100%; margin:2px 0 6px; }
   section.nosys { display:none !important; }
-  .justnow { color:#0a58ca; }
+  .justnow { color:#7ab8ff; }
   section { overflow-x:auto; } #firstTable td, #logTable td { overflow-wrap:anywhere; }
   .side label { display:block; } #firstTable button { white-space:nowrap; }
 </style>
@@ -154,8 +162,19 @@
     <h2>Scenarios</h2>
     <table id="scenTable"></table>
     <div id="scenEdit" style="display:none; margin-top:10px">
-      <div class="row"><b id="scenName"></b><span class="muted">(you can edit before running; the file is not changed)</span></div>
+      <div class="row"><b id="scenName"></b><span class="muted">(you can edit before running; nothing is changed on the box until you press Save)</span></div>
       <textarea id="scenText" spellcheck="false"></textarea>
+      <div class="row" style="margin-top:8px">
+        <label>Save on the box as <input id="scenSaveName" size="26" placeholder="20-my-test"></label>
+        <button id="scenSave">Save</button>
+        <button id="scenDownload">Download to this computer</button>
+        <button id="scenDelete" style="display:none">Delete this script</button>
+      </div>
+      <div id="scenMsg" class="msg"></div>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <label>Upload a script file (.toml) from this computer <input type="file" id="scenFile" accept=".toml,text/plain"></label>
+      <span id="scenUpMsg" class="msg"></span>
     </div>
   </section>
 
@@ -320,7 +339,7 @@ async function loadScenarios() {
       (!s.ok && s.ok_with_disruptive ? `<span class="tag warn">OK with --allow-disruptive</span>` : "") +
       (!s.ok && !s.ok_with_high && !s.ok_with_disruptive && s.ok_with_both ? `<span class="tag warn">needs both flags</span>` : "") +
       (!s.ok_with_both ? `<span class="tag bad">breaks limits</span>` : "");
-    return `<tr class="click" data-name="${esc(s.name)}"><td>${esc(s.title || s.name)}<div class="muted">${esc(s.name)}</div></td>
+    return `<tr class="click" data-name="${esc(s.name)}" data-own="${s.own ? 1 : ""}"><td>${esc(s.title || s.name)}<div class="muted">${esc(s.name)}${s.own ? ` <span class="tag">your own</span>` : ""}</div></td>
       <td>${s.steps ?? ""}</td><td>${s.duration_s != null ? Math.round(s.duration_s / 60 * 10) / 10 + " min" : ""}</td><td>${tags}${s.error ? `<div class="err">${esc(s.error)}</div>` : ""}</td></tr>`;
   });
   $("scenTable").innerHTML = `<tr><th>Scenario</th><th>Steps</th><th>Time</th><th></th></tr>` + rows.join("");
@@ -337,8 +356,51 @@ async function pickScenario(name, tr) {
   selected = name; mode = "scenario";
   $("scenEdit").style.display = ""; $("scenName").textContent = name; $("scenText").value = j.text || "";
   $("runWhat").textContent = "scenario " + name;
+  // a script of your own is saved under its own name; one that comes with the program is saved as a copy
+  $("scenSaveName").value = tr.dataset.own ? name.replace(/\.toml$/, "") : "";
+  $("scenDelete").style.display = tr.dataset.own ? "" : "none";
+  $("scenMsg").textContent = "";
   validate();
 }
+
+// Your own scripts: saved on the box (they survive a new version of the program), downloaded and uploaded as files.
+async function saveScript(name, text, msg) {
+  const j = await api("/api/scenarios/save", { name, text });
+  if (!j.ok) { $(msg).innerHTML = `<span class="err">Not saved: ${esc(j.error || "no answer")}</span>`; return null; }
+  const m = (j.new ? "Saved as " : "Saved again as ") + j.name +
+    (j.limits && j.limits.length ? ". It breaks limits as it stands, so it will not start: " + j.limits.join("; ") : ".");
+  await loadScenarios();
+  const tr = [...$("scenTable").querySelectorAll("tr.click")].find(r => r.dataset.name === j.name);
+  if (tr) await pickScenario(j.name, tr);
+  $(msg).textContent = m;             // said last, when the list shows the script
+  return j;
+}
+$("scenSave").onclick = () => {
+  const n = $("scenSaveName").value.trim();
+  if (!n) { $("scenMsg").innerHTML = `<span class="err">Type a name for your script first, for example 20-my-test.</span>`; return; }
+  saveScript(n, $("scenText").value, "scenMsg");
+};
+$("scenDownload").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([$("scenText").value], { type: "text/plain" }));
+  a.download = ($("scenSaveName").value.trim() || (selected || "script").replace(/\.toml$/, "")) + ".toml";
+  document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(a.href);
+};
+$("scenDelete").onclick = async () => {
+  if (!selected || !confirm("Delete the script " + selected + " from the box?")) return;
+  const j = await api("/api/scenarios/delete", { name: selected });
+  if (!j.ok) { $("scenMsg").innerHTML = `<span class="err">${esc(j.error || "no answer")}</span>`; return; }
+  $("scenEdit").style.display = "none"; selected = null; mode = "none";
+  $("scenUpMsg").textContent = "Deleted " + j.name + ".";
+  loadScenarios();
+};
+$("scenFile").onchange = async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const name = f.name.toLowerCase().replace(/\.(toml|txt)$/, "").replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+  await saveScript(name, await f.text(), "scenUpMsg");
+  e.target.value = "";
+};
 
 // ---------------------------------------------------------------- quick test
 const DEFAULTS = { dst_mac: "28:63:36:e9:6f:dd", dst_ip: "192.168.1.10", src_ip: "192.168.1.250",
@@ -401,7 +463,7 @@ $("runBtn").onclick = async () => {
 
 // ---------------------------------------------------------------- live
 function fmtS(s) { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
-const COLORS = ["#1565c0", "#ef6c00", "#2e7d32", "#6a1b9a", "#00838f", "#ad1457"];
+const COLORS = ["#5aa9ff", "#ffa14d", "#86d993", "#c79bff", "#4fd1d9", "#ff7fb0"];
 function drawChart(cap) {
   const c = $("chart"), ctx = c.getContext("2d");
   const W = c.width = c.clientWidth * devicePixelRatio, H = c.height = 220 * devicePixelRatio;
@@ -409,9 +471,9 @@ function drawChart(cap) {
   const pad = 36 * devicePixelRatio, data = rates.slice(-120);
   const maxY = Math.max(cap * 1.2, 5, ...data.map(r => r.total_pct * 1.1));
   const y = v => H - pad / 2 - (v / maxY) * (H - pad), x = i => pad + i / 119 * (W - pad - 8);
-  ctx.strokeStyle = "#e3e6ea"; ctx.fillStyle = "#66707a"; ctx.lineWidth = 1;
+  ctx.strokeStyle = "#2c3236"; ctx.fillStyle = "#b4bcc1"; ctx.lineWidth = 1;
   for (let k = 0; k <= 4; k++) { const v = maxY * k / 4; ctx.beginPath(); ctx.moveTo(pad, y(v)); ctx.lineTo(W, y(v)); ctx.stroke(); ctx.fillText(v.toFixed(v < 10 ? 1 : 0) + " %", 2, y(v) + 4); }
-  ctx.setLineDash([6, 4]); ctx.strokeStyle = "#c62828"; ctx.beginPath(); ctx.moveTo(pad, y(cap)); ctx.lineTo(W, y(cap)); ctx.stroke(); ctx.setLineDash([]);
+  ctx.setLineDash([6, 4]); ctx.strokeStyle = "#e5484d"; ctx.beginPath(); ctx.moveTo(pad, y(cap)); ctx.lineTo(W, y(cap)); ctx.stroke(); ctx.setLineDash([]);
   const mods = [...new Set(data.flatMap(r => Object.keys(r.modules)))];
   const legend = [];
   mods.forEach((m, mi) => {
@@ -612,7 +674,8 @@ async function loadSystem() {
   $("updNow").innerHTML = `Running: <b>${esc(u.version)}</b>` + (u.available ? ` <span class="muted">(${esc(u.current)})</span>` +
       (u.previous ? ` · kept from before: <b>${esc(u.previous)}</b>` : " · no earlier version kept") : "") +
     (u.failed ? `\n<span class="err">Version ${esc(u.failed)} did not start, so the box went back to this one by itself.</span>` : "");
-  const uk = JSON.stringify([u.available, u.staged, u.previous]);
+  const sg = u.signing || {};
+  const uk = JSON.stringify([u.available, u.staged, u.previous, sg]);
   if (uk !== updKey) {
     updKey = uk;
     const st = u.staged;
@@ -620,18 +683,44 @@ async function loadSystem() {
       (st ? `<div class="side"><b>Uploaded and checked: version ${esc(st.version)}</b>
           <div class="muted">${st.files} files, ${Math.round(st.size / 1024)} kB, uploaded ${esc(st.uploaded_utc)} UTC</div>
           <div class="muted">Fingerprint (SHA-256), compare it with the one you were sent: <span id="updSha" style="word-break:break-all">${esc(st.sha256)}</span></div>
+          <div class="${st.signed ? "okc" : "err"}">${st.signed ? "Signed with the key in the box: the signature is right." : "NOT signed (no key is in the box, so it was not checked)."}</div>
           ${st.same_as_running ? `<div class="err">This is the version that already runs.</div>` : ""}
           <div class="row"><button id="updInstall" class="go" ${st.same_as_running ? "disabled" : ""}>Install and restart</button><button id="updDiscard">Throw away</button></div></div>`
-        : `<div class="row"><label>New version (zip file) <input type="file" id="updFile" accept=".zip"></label><button id="updUpload" class="go">Upload and check</button></div>`) +
+        : `<div class="row"><label>New version (zip file) <input type="file" id="updFile" accept=".zip"></label>` +
+          (sg.key_set ? `<label>Its signature (.sig file) <input type="file" id="updSig" accept=".sig"></label>` : "") +
+          `<button id="updUpload" class="go">Upload and check</button></div>`) +
+      (!u.available ? "" : `<div class="side" style="margin-top:8px"><b>Signed versions</b>` +
+        (sg.key_set ? `<div class="okc">This box only takes versions signed with our key.</div>
+            <div class="muted">Key in the box: ${esc(sg.type)} <span id="keyFp" style="word-break:break-all">${esc(sg.fingerprint)}</span></div>` +
+            (sg.tool ? "" : `<div class="err">The program ssh-keygen is missing on the box, so no signature can be checked and no version can be put in. Run the installer again.</div>`) +
+            `<div class="muted">The key can be changed or removed only on the service port (laptop on a cable in the USB network adapter of the box).</div>
+            <div class="row"><input id="keyText" size="40" placeholder="new key: the line of chaosbox-key.pub"><button id="keySave">Change the key</button><button id="keyDel">Remove the key</button></div>`
+          : `<div class="err">No key is in the box: any zip file of a Chaos Box version is accepted, signed or not.</div>
+            <div class="muted">Paste the one line of your file chaosbox-key.pub here. From then on the box refuses every zip file without a valid signature.</div>
+            <div class="row"><input id="keyText" size="40" placeholder="ssh-ed25519 AAAA…"><button id="keySave" class="go">Put the key in</button></div>`) +
+        `<div id="keyMsg" class="msg"></div></div>`) +
       (u.previous ? `<div class="row"><button id="updBack">Go back to ${esc(u.previous)}</button></div>` : "");
     if ($("updUpload")) $("updUpload").onclick = async () => {
       const f = $("updFile").files[0];
       if (!f) { $("updMsg").innerHTML = `<span class="err">Choose the zip file first.</span>`; return; }
       $("updMsg").textContent = "Uploading…";
-      const r = await fetch("/api/update/upload", { method: "POST", headers: { "X-PNLast-Token": TOKEN, "Content-Type": "application/zip" }, body: f }).then(x => x.json()).catch(() => ({ error: "no answer from the box" }));
+      const h = { "X-PNLast-Token": TOKEN, "Content-Type": "application/zip" };
+      const sf = $("updSig") && $("updSig").files[0];
+      if ($("updSig") && !sf) { $("updMsg").innerHTML = `<span class="err">Choose the signature file (.sig) that belongs to the zip file too.</span>`; return; }
+      if (sf) h["X-Chaosbox-Signature"] = btoa(await sf.text());
+      const r = await fetch("/api/update/upload", { method: "POST", headers: h, body: f }).then(x => x.json()).catch(() => ({ error: "no answer from the box" }));
       $("updMsg").innerHTML = r.ok ? "" : `<span class="err">Not accepted: ${esc(r.error)}</span>`;
       loadSystem();
     };
+    const keyDo = async (key, ask) => {
+      if (ask && !confirm(ask)) return;
+      const r = await api("/api/update/key", { key });
+      if (!r.ok) { $("keyMsg").innerHTML = `<span class="err">${esc(r.error || "no answer from the box")}</span>`; return; }
+      updKey = ""; await loadSystem();
+    };
+    if ($("keySave")) $("keySave").onclick = () => $("keyText").value.trim() ? keyDo($("keyText").value.trim(),
+      "Put this key in the box? From then on only zip files signed with it are accepted.") : ($("keyMsg").innerHTML = `<span class="err">Paste the line of chaosbox-key.pub first.</span>`);
+    if ($("keyDel")) $("keyDel").onclick = () => keyDo("", "Remove the key? The box then accepts unsigned versions again.");
     const act = (id, path, ask, done) => { if ($(id)) $(id).onclick = async () => {
       if (ask && !confirm(ask)) return;
       const r = await api(path, {});

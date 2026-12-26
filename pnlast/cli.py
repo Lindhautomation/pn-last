@@ -209,7 +209,8 @@ def cmd_serve(args) -> int:
                         web_port=args.port,
                         sim_ports=[ports[0], ports[1], "portC", "portD"])
     ctl = Controller(adapter, args.scenarios, args.log_dir, list(args.protect or []), args.simulate,
-                     args.allow_ipv4, args.ntp, box=box, system=system)
+                     args.allow_ipv4, args.ntp, box=box, system=system,
+                     own_dir=os.path.join(args.state_dir, "scripts") if box else None)
     srv = make_server(ctl, args.host, args.port, token, args.service_addr or None)
     host = _socket.gethostname()
     print(f"PN-Last {VERSION} web page:  http://{host}.local:{args.port}/" + (f"?token={token}" if token else ""))

@@ -18,6 +18,7 @@ Text files and no links, so the same code and tests run on Windows.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
@@ -39,6 +40,8 @@ ROLES = (("PORT_PLC", "Port A of the bridge, towards the PLC"),
          ("PORT_TEST_RECV", "Receiver of the bench loop"))
 CLOCK_WARN_S = 0.5            # offset above this gets a warning (proposal; logs are matched by time)
 CLOCK_EVERY_S = 3600.0        # one question an hour, like the analyzer
+SIGN_ID, SIGN_NAMESPACE = "chaosbox", "chaosbox-release"     # the names used when a version is signed
+KEY_RE = re.compile(r"^(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa|rsa-sha2-512) ([A-Za-z0-9+/=]{40,4000})(?: .*)?$")
 UPDATE_MAX_BYTES = 20 * 1024 * 1024
 UPDATE_MAX_UNPACKED = 60 * 1024 * 1024
 UPDATE_MAX_FILES = 2000
@@ -290,14 +293,86 @@ class System:
             pass
         return {"available": True, "version": VERSION, "current": _read(self._p("current")),
                 "previous": _read(self._p("previous")), "staged": staged, "failed": _read(self._p("failed")),
-                "pending": os.path.isfile(self._p("pending"))}
+                "pending": os.path.isfile(self._p("pending")), "signing": self.signing_view()}
 
-    def update_upload(self, data: bytes) -> dict:
+    # ------------------------------------------------------------ signed versions
+    # Decided by Mattias 26 Dec 2026: the box only installs a zip that is signed with our key. The private key
+    # stays on his laptop. The box holds the public key only, and checks with the system's own ssh-keygen
+    # (OpenSSH signatures: `ssh-keygen -Y sign` exists on Windows, macOS and Linux without anything to install).
+    # Until a key is put in, versions are accepted unsigned as before, and the page says so.
+    def _signers(self) -> str:
+        return os.path.join(self.state_dir, "release-signers")
+
+    def signing_view(self) -> dict:
+        line = _read(self._signers())
+        parts = line.split()
+        if len(parts) < 3:
+            return {"key_set": False}
+        try:
+            fp = "SHA256:" + base64.b64encode(hashlib.sha256(base64.b64decode(parts[2])).digest()).decode().rstrip("=")
+        except ValueError:
+            fp = "?"
+        return {"key_set": True, "type": parts[1], "fingerprint": fp, "tool": bool(shutil.which("ssh-keygen"))}
+
+    def signing_set_key(self, text: str, on_service_port: bool = False) -> dict:
+        """Put in the public key. The first key can be put in from the page. Changing or removing a key that is
+        there is only possible on the service port, that is with a cable in the box itself: otherwise anyone who
+        can open the page could swap the key and then install anything."""
+        text = (text or "").strip()
+        if self.signing_view()["key_set"] and not on_service_port:
+            raise BoxError("a key is already in the box. It can only be changed or removed on the service port "
+                           "(laptop on a cable in the USB network adapter of the box)")
+        if not text:
+            try:
+                os.remove(self._signers())
+            except OSError:
+                pass
+            return {"ok": True, "signing": self.signing_view()}
+        m = KEY_RE.match(text)
+        if not m or len(text.splitlines()) != 1:
+            raise BoxError("this is not a public key. Paste the one line of the file chaosbox-key.pub: it begins with ssh-ed25519")
+        try:
+            base64.b64decode(m.group(2), validate=True)
+        except ValueError:
+            raise BoxError("the key is damaged (copy the whole line of chaosbox-key.pub)")
+        _write(self._signers(), f"{SIGN_ID} {m.group(1)} {m.group(2)}\n")
+        return {"ok": True, "signing": self.signing_view()}
+
+    def _check_signature(self, data: bytes, signature: bytes | None) -> bool:
+        """True = signed and right, False = no key in the box (not checked). Refuses everything else."""
+        if not self.signing_view()["key_set"]:
+            return False
+        if not signature:
+            raise BoxError("this box only takes signed versions: choose the signature file (.sig) that belongs to the zip file too")
+        if b"BEGIN SSH SIGNATURE" not in signature or len(signature) > 4000:
+            raise BoxError("the signature file is not a signature made with ssh-keygen")
+        if not shutil.which("ssh-keygen"):
+            raise BoxError("the box cannot check signatures: the program ssh-keygen is missing (run the installer again)")
+        sig = os.path.join(self.state_dir, "upload.sig")
+        with open(sig, "wb") as f:
+            f.write(signature)
+        try:
+            r = subprocess.run(["ssh-keygen", "-Y", "verify", "-f", self._signers(), "-I", SIGN_ID, "-n", SIGN_NAMESPACE, "-s", sig],
+                               input=data, capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise BoxError(f"the signature could not be checked: {e}")
+        finally:
+            try:
+                os.remove(sig)
+            except OSError:
+                pass
+        if r.returncode != 0:
+            raise BoxError("the signature does NOT fit this zip file and the key in the box, so the version is refused. "
+                           "Either the file was changed after it was signed, or it was signed with another key")
+        return True
+
+    def update_upload(self, data: bytes, signature: bytes | None = None) -> dict:
         """Check an uploaded zip and unpack it beside the running version. Nothing is switched yet."""
         if not self.update_view()["available"]:
             raise BoxError(self.update_view()["why"])
         if len(data) > UPDATE_MAX_BYTES:
             raise BoxError("the file is too large to be a Chaos Box version")
+        signed = self._check_signature(data, signature)      # before anything in the file is opened
         try:
             z = zipfile.ZipFile(io.BytesIO(data))
             infos = z.infolist()
@@ -337,7 +412,7 @@ class System:
                 with open(out, "wb") as f:
                     f.write(z.read(i))
             info = {"name": name, "version": version, "sha256": sha, "size": len(data), "files": len(files),
-                    "uploaded_utc": _utc(), "same_as_running": name == _read(self._p("current"))}
+                    "uploaded_utc": _utc(), "same_as_running": name == _read(self._p("current")), "signed": signed}
             _write(self._p("staged.json"), json.dumps(info, indent=1))
         return info
 

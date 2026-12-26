@@ -127,6 +127,33 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
     await page.locator('#scenTable tr.click', { hasText: '02-dcp' }).click();
     await page.waitForFunction(() => document.querySelector('#plan').textContent.includes('OK: within'));
     ok((await page.inputValue('#scenText')).includes('dcp_identify'), 'scenario text loaded');
+    // your own scripts: save an edited copy, see it in the list, a broken one is refused, delete it again
+    await page.fill('#scenText', (await page.inputValue('#scenText')).replace(/^name = .*$/m, 'name = "My own DCP test"'));
+    await page.click('#scenSave');
+    await page.waitForFunction(() => document.querySelector('#scenMsg').textContent.includes('Type a name'));
+    await page.fill('#scenSaveName', '20-my-test');
+    await page.click('#scenSave');
+    await page.waitForFunction(() => document.querySelector('#scenMsg').textContent.includes('Saved as 20-my-test.toml'));
+    ok((await text('#scenTable')).includes('My own DCP test') && (await text('#scenTable')).includes('your own'), 'a script is saved on the box from the page and listed as your own');
+    ok(await page.locator('#scenDelete').isVisible() && (await text('#scenName')) === '20-my-test.toml', 'the saved script is the one that is open');
+    await page.fill('#scenText', 'this is [not a script');
+    await page.click('#scenSave');
+    await page.waitForFunction(() => document.querySelector('#scenMsg').textContent.includes('Not saved'));
+    ok((await text('#scenMsg')).includes('cannot be read'), 'a script that cannot be read is not saved: ' + await text('#scenMsg'));
+    await page.setInputFiles('#scenFile', { name: 'Uploaded Test.toml', mimeType: 'text/plain',
+      buffer: Buffer.from('name = "Uploaded"\nnetwork = "rigg"\n[[step]]\nname = "p"\nmodule = "pause"\nhold_s = 5\n') });
+    await page.waitForFunction(() => document.querySelector('#scenUpMsg').textContent.includes('Saved as uploaded-test.toml'));
+    ok((await text('#scenTable')).includes('Uploaded'), 'a script file is uploaded from the computer');
+    const [sdl] = await Promise.all([page.waitForEvent('download'), page.click('#scenDownload')]);
+    ok(sdl.suggestedFilename() === 'uploaded-test.toml', 'and downloaded again: ' + sdl.suggestedFilename());
+    page.once('dialog', d => d.accept());
+    await page.click('#scenDelete');
+    await page.waitForFunction(() => document.querySelector('#scenUpMsg').textContent.includes('Deleted uploaded-test.toml'));
+    await page.locator('#scenTable tr.click', { hasText: '20-my-test' }).click();
+    page.once('dialog', d => d.accept());
+    await page.click('#scenDelete');
+    await page.waitForFunction(() => document.querySelector('#scenUpMsg').textContent.includes('Deleted 20-my-test.toml'));
+    ok(!(await text('#scenTable')).includes('your own') && !(await page.locator('#scenDelete').isVisible()), 'own scripts are deleted, the ones of the program cannot be');
     // ARP scenario needs --allow-high
     await page.locator('#scenTable tr.click', { hasText: '03-broadcast' }).click();
     await page.waitForFunction(() => document.querySelector('#plan').textContent.includes('Will not run'));
@@ -214,6 +241,25 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
     await page.waitForFunction(() => document.querySelector('#clockNow').textContent.includes('0.120 s behind'));
     ok(true, 'clock: ' + (await text('#clockNow')));
     await page.waitForSelector('#updFile');
+    // signed versions: a key is put in, then a zip without its signature is refused; the key is removed again
+    ok((await text('#updBody')).includes('No key is in the box') && !(await page.locator('#updSig').count()), 'signing: without a key the page says that versions are not checked');
+    await page.fill('#keyText', 'not a key');
+    await page.click('#keySave');
+    await page.waitForFunction(() => document.querySelector('#keyMsg').textContent.includes('not a public key'));
+    await page.fill('#keyText', 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl test');
+    await page.click('#keySave');
+    await page.waitForSelector('#updSig');
+    ok((await text('#updBody')).includes('only takes versions signed') && (await text('#keyFp')).startsWith('SHA256:'), 'signing: the key is in, shown with its fingerprint: ' + await text('#keyFp'));
+    await page.setInputFiles('#updFile', newZip);
+    await page.click('#updUpload');
+    await page.waitForFunction(() => document.querySelector('#updMsg').textContent.includes('Choose the signature file'));
+    await page.setInputFiles('#updSig', { name: 'x.sig', mimeType: 'text/plain', buffer: Buffer.from('-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n') });
+    await page.click('#updUpload');
+    await page.waitForFunction(() => document.querySelector('#updMsg').textContent.includes('Not accepted'));
+    ok(/does NOT fit|cannot check signatures/.test(await text('#updMsg')), 'signing: a zip with a wrong signature is refused: ' + await text('#updMsg'));
+    await page.click('#keyDel');            // allowed here: the test reaches the page on the service port
+    await page.waitForFunction(() => document.querySelector('#updBody').textContent.includes('No key is in the box'));
+    ok(true, 'signing: the key is removed on the service port');
     await page.setInputFiles('#updFile', path.join(ROOT, 'tests', 'ui_test.js'));
     await page.click('#updUpload');
     await page.waitForFunction(() => document.querySelector('#updMsg').textContent.includes('not a zip'));
