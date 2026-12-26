@@ -50,6 +50,13 @@ diagnosis rules of Profinet-analys. Besides the net load, `pnlast serve --bridge
   port through. The install check also runs on machines with NetworkManager.
   Script 10 no longer holds the step for 10 gaps per hour: after 2 in a row the analyzer stays red, so the step
   showed nothing, and 5 gaps were too few. It is its own script 14 now (12 gaps in 6 minutes).
+- from 0.3.11: your own scripts. In the tab Scenarier a script can be edited and saved on the box under a name of
+  your own, uploaded from a file, downloaded and deleted. They are kept in the state folder (scripts/), so they
+  survive a new version of the program; the scripts that come with the program cannot be changed or deleted. A
+  script that cannot be read is not saved; limits are checked at every start as before.
+  The look of the page follows Josef's sketch of 13 Dec 2026 more closely (dark, tabs as buttons, fault buttons in
+  a grid). Only styles were changed: no function, no text, no order. Still different from the sketch: sliders
+  instead of knobs with - and +, no oscilloscope picture, no choice of one device, texts in English.
 - from 0.3.5: **service port** (Mattias 22 Dec 2026). Any USB network adapter plugged into the box gets the fixed
   address 192.168.77.1 and hands the laptop on its cable an address by itself. `http://192.168.77.1:8470/` there
   opens the page with its access code, so no WiFi is needed and a lost address is no problem. Nothing is routed
